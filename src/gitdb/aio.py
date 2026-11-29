@@ -1,4 +1,5 @@
-"""The asyncio client: :class:`AsyncGitDb`, :class:`AsyncCollection`, :class:`AsyncBatch`.
+"""The asyncio client: :class:`AsyncGitDb`, :class:`AsyncCollection`, :class:`AsyncBatch`,
+:class:`AsyncWriter` and :class:`AsyncTransaction`.
 
 The transport-independent logic (path building, id validation, JSON encoding,
 metadata stamping, index/manifest maintenance, caching and rate-limit pacing) is
@@ -15,6 +16,7 @@ from __future__ import annotations
 
 import asyncio
 import builtins
+import time
 from bisect import bisect_right
 from collections.abc import AsyncIterator, Callable, Iterable, Mapping, Sequence
 from types import TracebackType
@@ -60,7 +62,7 @@ from .ids import new_id, validate_id, validate_name
 from .paths import PathResolver
 from .ratelimit import RateLimit
 
-__all__ = ["AsyncGitDb", "AsyncCollection", "AsyncBatch"]
+__all__ = ["AsyncGitDb", "AsyncCollection", "AsyncBatch", "AsyncWriter", "AsyncTransaction"]
 
 
 class AsyncGitDb:
@@ -777,6 +779,27 @@ class AsyncGitDb:
         self._assert_writable()
         return AsyncBatch(self, message)
 
+    def writer(
+        self,
+        message: str = "gitdb writer",
+        *,
+        max_operations: int = 100,
+        max_seconds: float = 5.0,
+    ) -> AsyncWriter:
+        """Return an :class:`AsyncWriter` that coalesces many writes into few commits."""
+        self._assert_writable()
+        return AsyncWriter(self, message, max_operations=max_operations, max_seconds=max_seconds)
+
+    def transaction(
+        self,
+        message: str = "gitdb transaction",
+        *,
+        branch: str | None = None,
+    ) -> AsyncTransaction:
+        """Return an :class:`AsyncTransaction` staging several commits on a work branch."""
+        self._assert_writable()
+        return AsyncTransaction(self, message, branch=branch)
+
     # ------------------------------------------------------------ maintenance
     async def compact(self, *, message: str = "gitdb compaction", confirm: bool = False) -> str:
         """Squash the whole branch history into a single commit (destructive)."""
@@ -1283,3 +1306,186 @@ class AsyncBatch:
 
     def __repr__(self) -> str:  # pragma: no cover - debugging helper
         return f"AsyncBatch(operations={self.operations}, message={self.message!r})"
+
+
+class AsyncWriter:
+    """The asyncio twin of :class:`~gitdb.batch.Writer`.
+
+    Safe to share between tasks: queueing and flushing are serialized, so an
+    operation queued while a flush is in flight waits for it and lands in the
+    next commit instead of being dropped with the flushed batch.
+    """
+
+    def __init__(
+        self,
+        db: AsyncGitDb,
+        message: str = "gitdb writer",
+        *,
+        max_operations: int = 100,
+        max_seconds: float = 5.0,
+    ) -> None:
+        if max_operations < 1:
+            raise ValidationError("max_operations must be >= 1")
+        self.db = db
+        self.message = message
+        self.max_operations = int(max_operations)
+        self.max_seconds = float(max_seconds)
+        self.commits: list[str] = []
+        self._batch = db.batch(message)
+        self._since = time.monotonic()
+        self._lock = asyncio.Lock()
+
+    @property
+    def pending(self) -> int:
+        return self._batch.operations
+
+    async def put(self, collection: str, doc_id: str, document: Mapping[str, Any]) -> str:
+        async with self._lock:
+            self._batch.put(collection, doc_id, document)
+            await self._maybe_flush()
+        return doc_id
+
+    async def insert(self, collection: str, document: Mapping[str, Any]) -> str:
+        async with self._lock:
+            doc_id = self._batch.insert(collection, document)
+            await self._maybe_flush()
+        return doc_id
+
+    async def delete(self, collection: str, doc_id: str) -> None:
+        async with self._lock:
+            self._batch.delete(collection, doc_id)
+            await self._maybe_flush()
+
+    async def _maybe_flush(self) -> None:
+        if self._batch.operations >= self.max_operations:
+            await self._flush()
+        elif self._batch.operations and time.monotonic() - self._since >= self.max_seconds:
+            await self._flush()
+
+    async def _flush(self) -> str | None:
+        sha = await self._batch.commit()
+        self._since = time.monotonic()
+        if sha is not None:
+            self.commits.append(sha)
+        return sha
+
+    async def flush(self) -> str | None:
+        """Commit everything buffered so far; return the commit sha."""
+        async with self._lock:
+            return await self._flush()
+
+    async def __aenter__(self) -> AsyncWriter:
+        return self
+
+    async def __aexit__(
+        self,
+        exc_type: type[BaseException] | None,
+        exc: BaseException | None,
+        tb: TracebackType | None,
+    ) -> None:
+        if exc_type is None:
+            await self.flush()
+        else:
+            self._batch.discard()
+
+
+class AsyncTransaction:
+    """The asyncio twin of :class:`~gitdb.batch.Transaction`."""
+
+    def __init__(
+        self, db: AsyncGitDb, message: str = "gitdb transaction", *, branch: str | None = None
+    ) -> None:
+        self.db = db
+        self.message = message
+        self.target = db.branch
+        self.branch = branch or f"gitdb-tx-{new_id().lower()}"
+        self.base_sha: str | None = None
+        self.head_sha: str | None = None
+        self._view: AsyncGitDb | None = None
+        self._open = False
+
+    # ------------------------------------------------------------- lifecycle
+    async def start(self) -> AsyncTransaction:
+        """Create the work branch and open the transaction."""
+        if self._open:
+            raise ValidationError("transaction is already open")
+        self.db._assert_writable()
+        self.base_sha = await self.db.resolve_ref(refresh=True)
+        await self.db.client.request(
+            "POST",
+            f"/repos/{self.db.repo}/git/refs",
+            json={"ref": f"refs/heads/{self.branch}", "sha": self.base_sha},
+        )
+        self._view = self.db.on_branch(self.branch)
+        self._open = True
+        return self
+
+    @property
+    def view(self) -> AsyncGitDb:
+        """The :class:`AsyncGitDb` bound to the work branch."""
+        if self._view is None:
+            raise ValidationError("transaction is not open")
+        return self._view
+
+    def collection(self, name: str) -> AsyncCollection:
+        """Return a collection writing to the work branch."""
+        return self.view.collection(name)
+
+    def batch(self, message: str | None = None) -> AsyncBatch:
+        """Return a batch writing to the work branch."""
+        return self.view.batch(message or self.message)
+
+    async def _delete_branch(self) -> None:
+        try:
+            await self.db.client.request(
+                "DELETE", f"/repos/{self.db.repo}/git/refs/heads/{self.branch}"
+            )
+        except GitDbError:  # pragma: no cover - best effort cleanup
+            pass
+
+    async def rollback(self) -> None:
+        """Delete the work branch, discarding every staged commit."""
+        if not self._open:
+            return
+        self._open = False
+        await self._delete_branch()
+
+    async def commit(self) -> str | None:
+        """Fast-forward the target branch to the work branch head."""
+        if not self._open:
+            raise ValidationError("transaction is not open")
+        self._open = False
+        head = await self.view.resolve_ref(refresh=True)
+        self.head_sha = head
+        if head == self.base_sha:
+            await self._delete_branch()
+            return None
+        try:
+            await self.db.client.request(
+                "PATCH",
+                f"/repos/{self.db.repo}/git/refs/heads/{self.target}",
+                json={"sha": head, "force": False},
+            )
+        except ConflictError as exc:
+            # Keep the work branch so the staged commits can be merged by hand.
+            raise ConflictError(
+                f"{exc.message} - transaction kept on branch {self.branch!r}",
+                status=exc.status,
+            ) from exc
+        self.db._resolved_ref = head
+        await self._delete_branch()
+        return head
+
+    async def __aenter__(self) -> AsyncTransaction:
+        return await self.start()
+
+    async def __aexit__(
+        self,
+        exc_type: type[BaseException] | None,
+        exc: BaseException | None,
+        tb: TracebackType | None,
+    ) -> None:
+        if exc_type is None:
+            await self.commit()
+        else:
+            await self.rollback()

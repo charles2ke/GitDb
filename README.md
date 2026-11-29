@@ -359,9 +359,10 @@ branch if the block raises.
 pip install "gitdb-py[async]"
 ```
 
-`AsyncGitDb`, `AsyncCollection` and `AsyncBatch` mirror the synchronous surface
-on top of `httpx.AsyncClient` — same options, same method names, same errors,
-with `await` in front and `async with` for the context managers:
+`AsyncGitDb`, `AsyncCollection`, `AsyncBatch`, `AsyncWriter` and
+`AsyncTransaction` mirror the synchronous surface on top of
+`httpx.AsyncClient` — same options, same method names, same errors, with
+`await` in front and `async with` for the context managers:
 
 ```python
 from gitdb import AsyncGitDb
@@ -374,10 +375,15 @@ async with AsyncGitDb(repo="owner/name", token=token, concurrency=8) as db:
         ...
     async with db.batch(message="seed") as b:
         b.put("users", "grace", {"name": "Grace"})
+    async with db.writer(max_operations=50) as w:
+        await w.put("users", "alan", {"name": "Alan"})
+    async with db.transaction(message="migrate") as tx:
+        await tx.collection("users").upsert("ada", {"name": "Ada"})
 ```
 
 `all()`, `find()` and `count()` fan out with `asyncio.gather`, bounded by
-`concurrency`. `Writer` and `Transaction` are synchronous-only for now.
+`concurrency`. An `AsyncWriter` can be shared between tasks: a write queued
+while a flush is in flight waits for it and lands in the next commit.
 
 ### Errors
 

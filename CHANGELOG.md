@@ -18,6 +18,9 @@ project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   `Collection.import_records()` writes them one commit per chunk.
 - GitDb Server (`examples/server/`): a web UI that signs in to a repository,
   lists its collections and queries them.
+- `AsyncWriter` and `AsyncTransaction`, the asyncio twins of `Writer` and
+  `Transaction`, returned by `AsyncGitDb.writer()` and
+  `AsyncGitDb.transaction()`. An `AsyncWriter` can be shared between tasks.
 
 ### Changed
 
@@ -29,7 +32,6 @@ project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ### Planned
 
-- Async `Writer`/`Transaction` twins.
 - Range and prefix indexes in addition to equality lookups.
 
 ## [0.2.0] - 2026-08-29

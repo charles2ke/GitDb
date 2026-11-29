@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import asyncio
 import json
 from collections.abc import Mapping
 from typing import Any
@@ -455,6 +456,119 @@ async def test_batch_retries_when_the_branch_moved(db: AsyncGitDb) -> None:
     assert await batch.commit() == "commit2"
     blob_calls = [call for call in respx.calls if str(call.request.url).endswith("/git/blobs")]
     assert len(blob_calls) == 1
+
+
+@respx.mock
+async def test_writer_flushes_every_n_operations(db: AsyncGitDb) -> None:
+    register_commit_endpoints(respx, ["blobA", "blobB", "blobC"])
+    respx.post(f"{API}/repos/{REPO}/git/commits").mock(
+        side_effect=[json_response({"sha": "commit1"}, 201), json_response({"sha": "commit2"}, 201)]
+    )
+    async with db.writer("bulk", max_operations=2) as writer:
+        assert await writer.put("users", "1", {"name": "Ada"}) == "1"
+        await writer.put("users", "2", {"name": "Grace"})
+        assert writer.pending == 0
+        await writer.put("users", "3", {"name": "Alan"})
+        assert writer.pending == 1
+    assert writer.commits == ["commit1", "commit2"]
+
+
+@respx.mock
+async def test_writer_flushes_once_max_seconds_have_passed(db: AsyncGitDb) -> None:
+    register_commit_endpoints(respx, ["blobA"])
+    writer = db.writer("bulk", max_seconds=0)
+    await writer.insert("users", {"name": "Ada"})
+    assert writer.pending == 0
+    assert writer.commits == ["commit1"]
+
+
+@respx.mock
+async def test_writer_discards_pending_work_on_error(db: AsyncGitDb) -> None:
+    with pytest.raises(RuntimeError):
+        async with db.writer("bulk", max_operations=10) as writer:
+            await writer.put("users", "1", {"name": "Ada"})
+            raise RuntimeError("boom")
+    assert writer.pending == 0
+    assert len(respx.calls) == 0
+
+
+@respx.mock
+async def test_writer_keeps_writes_queued_by_other_tasks_during_a_flush(db: AsyncGitDb) -> None:
+    register_commit_endpoints(respx, ["blobA", "blobB"])
+    respx.post(f"{API}/repos/{REPO}/git/commits").mock(
+        side_effect=[json_response({"sha": "commit1"}, 201), json_response({"sha": "commit2"}, 201)]
+    )
+
+    async def build_tree(request: Any) -> Any:
+        await asyncio.sleep(0)  # suspend mid-flush, as real network I/O does
+        return json_response({"sha": "tree1"}, 201)
+
+    respx.post(f"{API}/repos/{REPO}/git/trees").mock(side_effect=build_tree)
+    async with db.writer("bulk") as writer:
+        await writer.put("users", "ada", {"name": "Ada"})
+        await asyncio.gather(writer.flush(), writer.put("users", "bob", {"name": "Bob"}))
+
+    assert writer.commits == ["commit1", "commit2"]
+    trees = [
+        [entry["path"] for entry in json.loads(call.request.content)["tree"]]
+        for call in respx.calls
+        if str(call.request.url).endswith("/git/trees")
+    ]
+    assert trees == [["data/users/ada.json"], ["data/users/bob.json"]]
+
+
+def register_transaction(mock: Any, publish: Any = None) -> None:
+    """Base ``main`` at commit0, a ``work`` branch at commit5, and the ref endpoints."""
+    mock.get(f"{API}/repos/{REPO}/git/ref/heads/main").mock(
+        return_value=json_response({"object": {"sha": "commit0"}})
+    )
+    mock.post(f"{API}/repos/{REPO}/git/refs").mock(return_value=json_response({}, 201))
+    mock.get(f"{API}/repos/{REPO}/git/ref/heads/work").mock(
+        return_value=json_response({"object": {"sha": "commit5"}})
+    )
+    mock.patch(f"{API}/repos/{REPO}/git/refs/heads/main").mock(
+        return_value=publish or json_response({"object": {"sha": "commit5"}})
+    )
+    mock.delete(f"{API}/repos/{REPO}/git/refs/heads/work").mock(return_value=httpx.Response(204))
+
+
+@respx.mock
+async def test_transaction_fast_forwards_the_target_branch(db: AsyncGitDb) -> None:
+    register_transaction(respx)
+    async with db.transaction(branch="work") as tx:
+        assert tx.view.branch == "work"
+        assert tx.collection("users").db is tx.view
+    assert tx.head_sha == "commit5"
+    assert await db.resolve_ref() == "commit5"
+
+    created = json.loads(respx.calls[1].request.content)
+    assert created == {"ref": "refs/heads/work", "sha": "commit0"}
+    published = json.loads(respx.calls[3].request.content)
+    assert published == {"sha": "commit5", "force": False}
+    assert respx.calls[4].request.method == "DELETE"
+
+
+@respx.mock
+async def test_transaction_rolls_back_on_error(db: AsyncGitDb) -> None:
+    register_transaction(respx)
+    with pytest.raises(RuntimeError):
+        async with db.transaction(branch="work"):
+            raise RuntimeError("boom")
+    assert [call.request.method for call in respx.calls] == ["GET", "POST", "DELETE"]
+
+
+@respx.mock
+async def test_transaction_keeps_the_work_branch_when_publishing_conflicts(
+    db: AsyncGitDb,
+) -> None:
+    register_transaction(
+        respx, publish=json_response({"message": "Update is not a fast forward"}, 422)
+    )
+    with pytest.raises(ConflictError) as excinfo:
+        async with db.transaction(branch="work"):
+            pass
+    assert "work" in str(excinfo.value)
+    assert not [call for call in respx.calls if call.request.method == "DELETE"]
 
 
 @respx.mock
