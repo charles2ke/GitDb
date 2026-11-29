@@ -21,6 +21,11 @@ project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 - `AsyncWriter` and `AsyncTransaction`, the asyncio twins of `Writer` and
   `Transaction`, returned by `AsyncGitDb.writer()` and
   `AsyncGitDb.transaction()`. An `AsyncWriter` can be shared between tasks.
+- Range and prefix lookups: `Collection.find_range()` (`gt`/`gte`/`lt`/`lte`)
+  and `Collection.find_prefix()`, plus their `AsyncCollection` twins. They read
+  the existing index files, so indexed collections need no `reindex()`, and fall
+  back to a full scan on unindexed fields. Comparisons are typed (numbers with
+  numbers, strings with strings) and results are ordered by value, then id.
 
 ### Changed
 
@@ -43,10 +48,6 @@ project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 - Support for Python 3.9 and 3.10, which are end-of-life; Python 3.11 or newer
   is now required.
-
-### Planned
-
-- Range and prefix indexes in addition to equality lookups.
 
 ## [0.2.0] - 2026-08-29
 

@@ -12,6 +12,7 @@ import pytest
 from gitdb import AuthError, ConflictError, NotFoundError, ValidationError
 from gitdb.aio import AsyncGitDb
 from gitdb.client import SCAN_CHUNK
+from gitdb.derived import build_index
 from tests.conftest import API, RAW, REPO, contents_payload, decode, encode, tree_url
 
 httpx = pytest.importorskip("httpx")
@@ -609,6 +610,36 @@ async def test_find_by_uses_the_index() -> None:
     )
     matches = await db.collection("users").find_by("email", "ada@example.com")
     assert [doc["_id"] for doc in matches] == ["ada"]
+
+
+@respx.mock
+async def test_find_range_reads_the_index_and_find_prefix_scans() -> None:
+    db = AsyncGitDb(REPO, token="t", indexes={"users": ["age"]})
+    people = {
+        "ada": {"_id": "ada", "name": "Ada", "age": 36},
+        "bob": {"_id": "bob", "name": "Bob", "age": 25},
+    }
+    index_path = "data/_index/users/age.json"
+    respx.get(f"{CONTENTS}/{index_path}").mock(
+        return_value=json_response(
+            contents_payload(index_path, build_index("users", "age", people))
+        )
+    )
+    for doc_id, document in people.items():
+        path = f"data/users/{doc_id}.json"
+        respx.get(f"{CONTENTS}/{path}").mock(
+            return_value=json_response(contents_payload(path, document))
+        )
+    register_documents(respx, people)
+    users = db.collection("users")
+
+    def listed() -> bool:
+        return any("/git/trees/" in str(call.request.url) for call in respx.calls)
+
+    assert [doc["_id"] for doc in await users.find_range("age", lt=40)] == ["bob", "ada"]
+    assert not listed()
+    assert [doc["_id"] for doc in await users.find_prefix("name", "A")] == ["ada"]
+    assert listed()
 
 
 @respx.mock

@@ -38,6 +38,7 @@ from .client import (
 )
 from .derived import (
     CollectionConfig,
+    RangeLookup,
     apply_index,
     apply_manifest,
     build_index,
@@ -1161,6 +1162,51 @@ class AsyncCollection:
         if limit is not None:
             ids = ids[:limit]
         return await self._documents_for(ids)
+
+    async def find_range(
+        self,
+        field: str,
+        *,
+        gt: Any = None,
+        gte: Any = None,
+        lt: Any = None,
+        lte: Any = None,
+        limit: int | None = None,
+    ) -> builtins.list[Document]:
+        """Return the documents whose ``field`` lies within the given bounds.
+
+        Same typed comparisons, value-then-id order and index use as
+        :meth:`gitdb.Collection.find_range`.
+        """
+        return await self._lookup(RangeLookup(field, gt=gt, gte=gte, lt=lt, lte=lte, limit=limit))
+
+    async def find_prefix(
+        self, field: str, prefix: str, *, limit: int | None = None
+    ) -> builtins.list[Document]:
+        """Return the documents whose string ``field`` starts with ``prefix``."""
+        return await self._lookup(RangeLookup(field, prefix=prefix, limit=limit))
+
+    async def _lookup(self, lookup: RangeLookup) -> builtins.list[Document]:
+        if lookup.field in self.config.indexes:
+            index, _ = await self.db._read(self.db.index_path(self.name, lookup.field))
+            if index is None:
+                return []
+            lookup.use_index(index)
+        else:
+            lookup.use_ids(await self.list())
+        while ids := lookup.next_ids():
+            for start in range(0, len(ids), SCAN_CHUNK):
+                lookup.add(await self._documents_by_id(ids[start : start + SCAN_CHUNK]))
+        return lookup.results()
+
+    async def _documents_by_id(self, ids: Sequence[str]) -> dict[str, Document]:
+        entries = self._entries_for(ids)
+        fetched = await self.db._read_many(entries)
+        return {
+            doc_id: fetched[entry.path]
+            for doc_id, entry in zip(ids, entries, strict=True)
+            if entry.path in fetched
+        }
 
     async def count(self) -> int:
         if self.config.manifest:

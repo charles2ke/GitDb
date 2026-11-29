@@ -21,6 +21,7 @@ from .batch import Batch, Transaction, Writer
 from .cache import Cache, CacheEntry, MemoryCache, NullCache
 from .derived import (
     CollectionConfig,
+    RangeLookup,
     apply_index,
     apply_manifest,
     build_index,
@@ -1335,6 +1336,59 @@ class Collection:
         if limit is not None:
             ids = ids[:limit]
         return self._documents_for(ids)
+
+    def find_range(
+        self,
+        field: str,
+        *,
+        gt: Any = None,
+        gte: Any = None,
+        lt: Any = None,
+        lte: Any = None,
+        limit: int | None = None,
+    ) -> builtins.list[Document]:
+        """Return the documents whose ``field`` lies within the given bounds.
+
+        Bounds must be all numbers or all strings, and only values of that type
+        match (booleans are not numbers); a list field matches when any element
+        does. Results are ordered by value, then id.
+
+        When ``field`` is indexed this costs one request for the index plus the
+        reads of the documents filed under keys in range, stopping as soon as
+        ``limit`` results are settled. Otherwise every document is read.
+        """
+        return self._lookup(RangeLookup(field, gt=gt, gte=gte, lt=lt, lte=lte, limit=limit))
+
+    def find_prefix(
+        self, field: str, prefix: str, *, limit: int | None = None
+    ) -> builtins.list[Document]:
+        """Return the documents whose string ``field`` starts with ``prefix``.
+
+        Ordered and served like :meth:`find_range`.
+        """
+        return self._lookup(RangeLookup(field, prefix=prefix, limit=limit))
+
+    def _lookup(self, lookup: RangeLookup) -> builtins.list[Document]:
+        if lookup.field in self.config.indexes:
+            index, _ = self.db._read(self.db.index_path(self.name, lookup.field))
+            if index is None:
+                return []
+            lookup.use_index(index)
+        else:
+            lookup.use_ids(self.list())
+        while ids := lookup.next_ids():
+            for start in range(0, len(ids), SCAN_CHUNK):
+                lookup.add(self._documents_by_id(ids[start : start + SCAN_CHUNK]))
+        return lookup.results()
+
+    def _documents_by_id(self, ids: Sequence[str]) -> dict[str, Document]:
+        entries = self._entries_for(ids)
+        fetched = self.db._read_many(entries)
+        return {
+            doc_id: fetched[entry.path]
+            for doc_id, entry in zip(ids, entries, strict=True)
+            if entry.path in fetched
+        }
 
     def count(self) -> int:
         if self.config.manifest:
