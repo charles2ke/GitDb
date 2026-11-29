@@ -4,7 +4,8 @@ from __future__ import annotations
 
 import base64
 import json
-from typing import Any, Dict, Iterable, List, Mapping, Optional
+from collections.abc import Iterable, Mapping
+from typing import Any
 from urllib.parse import quote
 
 import pytest
@@ -34,7 +35,7 @@ def encode(document: Mapping[str, Any]) -> str:
     return base64.b64encode(payload.encode("utf-8")).decode("ascii")
 
 
-def decode(content: str) -> Dict[str, Any]:
+def decode(content: str) -> dict[str, Any]:
     data = json.loads(base64.b64decode(content).decode("utf-8"))
     assert isinstance(data, dict)
     return data
@@ -44,7 +45,7 @@ def contents_url(path: str) -> str:
     return f"{API}/repos/{REPO}/contents/{path}"
 
 
-def contents_payload(path: str, document: Mapping[str, Any], sha: str = "sha1") -> Dict[str, Any]:
+def contents_payload(path: str, document: Mapping[str, Any], sha: str = "sha1") -> dict[str, Any]:
     return {
         "path": path,
         "sha": sha,
@@ -63,9 +64,9 @@ def blob_url(sha: str) -> str:
     return f"{API}/repos/{REPO}/git/blobs/{sha}"
 
 
-def tree_payload(entries: Iterable[Any], truncated: bool = False) -> Dict[str, Any]:
+def tree_payload(entries: Iterable[Any], truncated: bool = False) -> dict[str, Any]:
     """Build a Trees API payload from ``path`` or ``(path, sha)`` items."""
-    tree: List[Dict[str, Any]] = []
+    tree: list[dict[str, Any]] = []
     for entry in entries:
         path, sha = entry if isinstance(entry, tuple) else (entry, "b")
         tree.append({"path": path, "type": "blob", "sha": sha})
@@ -92,7 +93,7 @@ def register_documents(
 
 
 def register_commit_endpoints(
-    blob_shas: Optional[List[str]] = None,
+    blob_shas: list[str] | None = None,
     *,
     base_commit: str = "commit0",
     commit_sha: str = "commit1",
@@ -129,7 +130,7 @@ def register_commit_endpoints(
     )
 
 
-def bodies(method: str) -> List[Dict[str, Any]]:
+def bodies(method: str) -> list[dict[str, Any]]:
     """Return the JSON bodies of every recorded request using ``method``."""
     return [
         json.loads(call.request.body)
@@ -138,7 +139,7 @@ def bodies(method: str) -> List[Dict[str, Any]]:
     ]
 
 
-def urls(method: Optional[str] = None) -> List[str]:
+def urls(method: str | None = None) -> list[str]:
     return [
         call.request.url
         for call in responses.calls

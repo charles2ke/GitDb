@@ -2,7 +2,8 @@
 
 from __future__ import annotations
 
-from typing import Any, Dict, Iterator, List
+from collections.abc import Iterator
+from typing import Any
 
 import pytest
 import responses
@@ -15,7 +16,7 @@ SERVER = load_example("server/main.py")
 CREDENTIALS = {"repo": REPO, "token": "t0ken", "branch": "main", "root": "data"}
 
 
-def register_root(entries: List[Dict[str, str]]) -> None:
+def register_root(entries: list[dict[str, str]]) -> None:
     responses.add(
         responses.GET,
         f"{API}/repos/{REPO}/contents/data",
@@ -24,7 +25,7 @@ def register_root(entries: List[Dict[str, str]]) -> None:
     )
 
 
-def register_users(documents: Dict[str, Dict[str, Any]]) -> None:
+def register_users(documents: dict[str, dict[str, Any]]) -> None:
     responses.add(
         responses.GET,
         tree_url("main:data/users"),

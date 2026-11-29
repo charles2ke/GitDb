@@ -2,7 +2,7 @@ from __future__ import annotations
 
 import json
 import re
-from typing import Any, Dict
+from typing import Any
 
 import pytest
 import responses
@@ -71,7 +71,7 @@ def test_get_returns_document(db: GitDb) -> None:
 
 @responses.activate
 def test_update_merges_and_sends_sha(db: GitDb) -> None:
-    existing: Dict[str, Any] = {
+    existing: dict[str, Any] = {
         "_id": "ada",
         "name": "Ada",
         "email": "old@example.com",

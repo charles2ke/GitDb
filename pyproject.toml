@@ -60,8 +60,6 @@ src = ["src", "tests", "examples"]
 
 [tool.ruff.lint]
 select = ["E", "F", "I", "UP", "B", "W"]
-# Keep typing.List/Optional so runtime aliases stay valid on Python 3.9.
-ignore = ["UP006", "UP007", "UP035", "UP045"]
 
 [tool.ruff.lint.isort]
 known-first-party = ["gitdb", "tests"]

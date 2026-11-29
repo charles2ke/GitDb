@@ -13,9 +13,9 @@ from __future__ import annotations
 
 import json
 import zipfile
-from collections.abc import Mapping, Sequence
+from collections.abc import Iterable, Mapping, Sequence
 from datetime import date, datetime
-from typing import Any, Dict, Iterable, List, Optional, Tuple
+from typing import Any
 
 from .errors import ValidationError
 
@@ -39,13 +39,13 @@ _MAX_ROWS = 1_048_576
 _MAX_COLUMNS = 16_384
 
 
-def columns_for(documents: Sequence[Mapping[str, Any]]) -> List[str]:
+def columns_for(documents: Sequence[Mapping[str, Any]]) -> list[str]:
     """Return the column order for ``documents``.
 
     Metadata columns (``_id`` first) lead, then every other key in the order it
     was first seen, so a stable export does not depend on dict ordering luck.
     """
-    seen: Dict[str, None] = {}
+    seen: dict[str, None] = {}
     for document in documents:
         for key in document:
             seen.setdefault(str(key), None)
@@ -56,15 +56,15 @@ def columns_for(documents: Sequence[Mapping[str, Any]]) -> List[str]:
 
 def document_rows(
     documents: Sequence[Mapping[str, Any]],
-    columns: Optional[Sequence[str]] = None,
-) -> Tuple[List[str], List[List[Any]]]:
+    columns: Sequence[str] | None = None,
+) -> tuple[list[str], list[list[Any]]]:
     """Return ``(columns, rows)`` for ``documents``, missing keys becoming blanks."""
     header = list(columns) if columns is not None else columns_for(documents)
     rows = [[document.get(column) for column in header] for document in documents]
     return header, rows
 
 
-def cell_value(value: Any) -> Tuple[str, str]:
+def cell_value(value: Any) -> tuple[str, str]:
     """Return the ``(type, text)`` pair used for one cell.
 
     ``type`` is ``"n"`` for numbers, ``"b"`` for booleans and ``"s"`` for text;
@@ -223,7 +223,7 @@ _ROOT_RELS = (
 
 def write_workbook(
     destination: Destination,
-    sheets: Iterable[Tuple[str, Sequence[str], Sequence[Sequence[Any]]]],
+    sheets: Iterable[tuple[str, Sequence[str], Sequence[Sequence[Any]]]],
 ) -> None:
     """Write ``sheets`` (``name, columns, rows`` triples) as an ``.xlsx`` workbook.
 
@@ -235,7 +235,7 @@ def write_workbook(
     ]
     if not prepared:
         raise ValidationError("a workbook needs at least one sheet")
-    names: List[str] = []
+    names: list[str] = []
     for name, _, _ in prepared:
         names.append(_sheet_name(name, names))
     with zipfile.ZipFile(destination, "w", zipfile.ZIP_DEFLATED) as archive:
@@ -251,9 +251,9 @@ def write_xlsx(
     destination: Destination,
     documents: Sequence[Mapping[str, Any]],
     *,
-    columns: Optional[Sequence[str]] = None,
+    columns: Sequence[str] | None = None,
     sheet_name: str = "Sheet1",
-) -> List[str]:
+) -> list[str]:
     """Write ``documents`` to a single-sheet workbook and return the columns used."""
     header, rows = document_rows(documents, columns)
     write_workbook(destination, [(sheet_name, header, rows)])

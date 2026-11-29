@@ -12,9 +12,10 @@ import argparse
 import csv
 import json
 import os
+from collections.abc import Iterable, Iterator, Mapping, Sequence
 from itertools import islice
 from pathlib import Path
-from typing import Any, Iterable, Iterator, Mapping, Optional, Sequence
+from typing import Any
 
 from gitdb import GitDb
 
@@ -48,7 +49,7 @@ def parser() -> argparse.ArgumentParser:
     return result
 
 
-def main(argv: Optional[Sequence[str]] = None) -> None:
+def main(argv: Sequence[str] | None = None) -> None:
     args = parser().parse_args(argv)
     if args.chunk_size < 1:
         raise SystemExit("--chunk-size must be positive")

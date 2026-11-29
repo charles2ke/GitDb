@@ -4,8 +4,9 @@ from __future__ import annotations
 
 import threading
 import time
+from collections.abc import Callable
 from datetime import UTC, datetime
-from typing import Any, Callable, Optional, Tuple, Union
+from typing import Any
 
 from .errors import AuthError
 
@@ -14,10 +15,10 @@ __all__ = ["InstallationTokenAuth"]
 #: A callable returning ``(token, expires_at)``. ``expires_at`` may be an RFC 3339
 #: string (what ``POST /app/installations/{id}/access_tokens`` returns), a
 #: datetime, epoch seconds, or ``None`` for "never expires".
-TokenFactory = Callable[[], Union[str, Tuple[str, Any]]]
+TokenFactory = Callable[[], str | tuple[str, Any]]
 
 
-def _as_epoch(expires_at: Any) -> Optional[float]:
+def _as_epoch(expires_at: Any) -> float | None:
     if expires_at is None:
         return None
     if isinstance(expires_at, (int, float)):
@@ -56,8 +57,8 @@ class InstallationTokenAuth:
         self._factory = factory
         self._leeway = max(0.0, leeway)
         self._lock = threading.Lock()
-        self._token: Optional[str] = None
-        self._expires_at: Optional[float] = None
+        self._token: str | None = None
+        self._expires_at: float | None = None
 
     def _expired(self) -> bool:
         if self._token is None:

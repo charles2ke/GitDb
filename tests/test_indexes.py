@@ -1,7 +1,7 @@
 from __future__ import annotations
 
 import json
-from typing import Any, Dict, List
+from typing import Any
 
 import responses
 
@@ -37,7 +37,7 @@ def indexed_db(**kwargs: Any) -> GitDb:
     return GitDb(REPO, token="t", indexes={"users": ["email"]}, **kwargs)
 
 
-def blob_bodies() -> List[Dict[str, Any]]:
+def blob_bodies() -> list[dict[str, Any]]:
     return [
         decode(json.loads(call.request.body)["content"])
         for call in responses.calls

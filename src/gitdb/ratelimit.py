@@ -6,12 +6,11 @@ import threading
 import time
 from collections.abc import Mapping
 from datetime import UTC, datetime
-from typing import Optional
 
 __all__ = ["RateLimit", "RateLimiter"]
 
 
-def _as_int(value: Optional[str]) -> Optional[int]:
+def _as_int(value: str | None) -> int | None:
     if value is None:
         return None
     try:
@@ -20,7 +19,7 @@ def _as_int(value: Optional[str]) -> Optional[int]:
         return None
 
 
-def _as_float(value: Optional[str]) -> Optional[float]:
+def _as_float(value: str | None) -> float | None:
     if value is None:
         return None
     try:
@@ -37,10 +36,10 @@ class RateLimit:
     def __init__(
         self,
         *,
-        limit: Optional[int] = None,
-        remaining: Optional[int] = None,
-        reset: Optional[float] = None,
-        used: Optional[int] = None,
+        limit: int | None = None,
+        remaining: int | None = None,
+        reset: float | None = None,
+        used: int | None = None,
         resource: str = "core",
     ) -> None:
         self.limit = limit
@@ -50,7 +49,7 @@ class RateLimit:
         self.resource = resource
 
     @classmethod
-    def from_headers(cls, headers: Mapping[str, str]) -> Optional[RateLimit]:
+    def from_headers(cls, headers: Mapping[str, str]) -> RateLimit | None:
         """Build a snapshot from ``X-RateLimit-*`` response headers."""
         remaining = _as_int(headers.get("X-RateLimit-Remaining"))
         limit = _as_int(headers.get("X-RateLimit-Limit"))
@@ -86,7 +85,7 @@ class RateLimit:
         )
 
     @property
-    def reset_at(self) -> Optional[datetime]:
+    def reset_at(self) -> datetime | None:
         """The moment the window resets, as an aware UTC datetime."""
         if self.reset is None:
             return None
@@ -109,11 +108,11 @@ class RateLimit:
         )
 
 
-def _coerce_int(value: object) -> Optional[int]:
+def _coerce_int(value: object) -> int | None:
     return int(value) if isinstance(value, (int, float)) else None
 
 
-def _coerce_float(value: object) -> Optional[float]:
+def _coerce_float(value: object) -> float | None:
     return float(value) if isinstance(value, (int, float)) else None
 
 
@@ -137,10 +136,10 @@ class RateLimiter:
         self.threshold = threshold
         self.max_delay = max_delay
         self._lock = threading.Lock()
-        self._state: Optional[RateLimit] = None
+        self._state: RateLimit | None = None
 
     @property
-    def state(self) -> Optional[RateLimit]:
+    def state(self) -> RateLimit | None:
         with self._lock:
             return self._state
 

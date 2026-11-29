@@ -12,8 +12,9 @@ written to disk, so run this next to the browser that uses it.
 from __future__ import annotations
 
 import secrets
+from collections.abc import Callable, Mapping, Sequence
 from pathlib import Path
-from typing import Any, Callable, Dict, List, Mapping, Optional, Sequence, TypeVar
+from typing import Any, TypeVar
 
 from fastapi import Body, Cookie, FastAPI, HTTPException, Response
 
@@ -34,20 +35,20 @@ class Sessions:
     """In-memory map of session id to logged-in :class:`GitDb` client."""
 
     def __init__(self) -> None:
-        self._clients: Dict[str, GitDb] = {}
+        self._clients: dict[str, GitDb] = {}
 
     def login(self, db: GitDb) -> str:
         token = secrets.token_urlsafe(32)
         self._clients[token] = db
         return token
 
-    def get(self, token: Optional[str]) -> GitDb:
+    def get(self, token: str | None) -> GitDb:
         client = self._clients.get(token) if token else None
         if client is None:
             raise HTTPException(status_code=401, detail="sign in first")
         return client
 
-    def logout(self, token: Optional[str]) -> None:
+    def logout(self, token: str | None) -> None:
         client = self._clients.pop(token, None) if token else None
         if client is not None:
             client.close()
@@ -81,9 +82,9 @@ def _run(operation: Callable[..., T], *args: Any, **kwargs: Any) -> T:
         raise HTTPException(status_code=status, detail=str(exc)) from exc
 
 
-def _columns(documents: Sequence[Mapping[str, Any]]) -> List[str]:
+def _columns(documents: Sequence[Mapping[str, Any]]) -> list[str]:
     """Return the union of the document keys, metadata columns first."""
-    seen: List[str] = []
+    seen: list[str] = []
     for document in documents:
         for key in document:
             if key not in seen:
@@ -92,7 +93,7 @@ def _columns(documents: Sequence[Mapping[str, Any]]) -> List[str]:
     return leading + [key for key in seen if key not in leading]
 
 
-def create_app(sessions: Optional[Sessions] = None) -> FastAPI:
+def create_app(sessions: Sessions | None = None) -> FastAPI:
     store = sessions if sessions is not None else Sessions()
     app = FastAPI(title="GitDb Server")
 
@@ -121,19 +122,19 @@ def create_app(sessions: Optional[Sessions] = None) -> FastAPI:
         return {"repo": repo, "branch": branch, "root": root, "collections": collections}
 
     @app.post("/api/logout", status_code=204)
-    def logout(response: Response, gitdb_session: Optional[str] = Cookie(default=None)) -> None:
+    def logout(response: Response, gitdb_session: str | None = Cookie(default=None)) -> None:
         store.logout(gitdb_session)
         response.delete_cookie(SESSION_COOKIE, path="/")
 
     @app.get("/api/collections")
-    def collections(gitdb_session: Optional[str] = Cookie(default=None)) -> Mapping[str, Any]:
+    def collections(gitdb_session: str | None = Cookie(default=None)) -> Mapping[str, Any]:
         db = store.get(gitdb_session)
         return {"repo": db.repo, "branch": db.branch, "collections": _run(db.collections)}
 
     @app.post("/api/query")
     def query(
         payload: Mapping[str, Any] = Body(...),
-        gitdb_session: Optional[str] = Cookie(default=None),
+        gitdb_session: str | None = Cookie(default=None),
     ) -> Mapping[str, Any]:
         db = store.get(gitdb_session)
         collection = _run(db.collection, _text(payload, "collection"))

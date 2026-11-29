@@ -5,7 +5,7 @@ from __future__ import annotations
 import time
 from collections.abc import Mapping
 from types import TracebackType
-from typing import TYPE_CHECKING, Any, Dict, List, NamedTuple, Optional, Type
+from typing import TYPE_CHECKING, Any, NamedTuple
 
 from .documents import Document, with_metadata
 from .errors import ConflictError, GitDbError, ValidationError
@@ -20,14 +20,14 @@ __all__ = ["Batch", "Writer", "Transaction"]
 class _Operation(NamedTuple):
     collection: str
     doc_id: str
-    document: Optional[Document]
+    document: Document | None
 
 
 class _Expectation(NamedTuple):
     collection: str
     doc_id: str
-    sha: Optional[str] = None
-    rev: Optional[int] = None
+    sha: str | None = None
+    rev: int | None = None
     absent: bool = False
 
 
@@ -47,10 +47,10 @@ class Batch:
     def __init__(self, db: GitDb, message: str) -> None:
         self.db = db
         self.message = message
-        self._puts: Dict[str, _Operation] = {}
-        self._deletes: Dict[str, _Operation] = {}
-        self._expects: Dict[str, _Expectation] = {}
-        self.committed_sha: Optional[str] = None
+        self._puts: dict[str, _Operation] = {}
+        self._deletes: dict[str, _Operation] = {}
+        self._expects: dict[str, _Expectation] = {}
+        self.committed_sha: str | None = None
 
     # ------------------------------------------------------------ queue items
     def put(
@@ -59,8 +59,8 @@ class Batch:
         doc_id: str,
         document: Mapping[str, Any],
         *,
-        expected_sha: Optional[str] = None,
-        expected_rev: Optional[int] = None,
+        expected_sha: str | None = None,
+        expected_rev: int | None = None,
         absent: bool = False,
     ) -> str:
         """Queue a create-or-replace for ``collection/doc_id``."""
@@ -80,8 +80,8 @@ class Batch:
         collection: str,
         doc_id: str,
         *,
-        expected_sha: Optional[str] = None,
-        expected_rev: Optional[int] = None,
+        expected_sha: str | None = None,
+        expected_rev: int | None = None,
     ) -> None:
         """Queue the removal of ``collection/doc_id``."""
         path = self.db.document_path(collection, doc_id)
@@ -94,8 +94,8 @@ class Batch:
         collection: str,
         doc_id: str,
         *,
-        sha: Optional[str] = None,
-        rev: Optional[int] = None,
+        sha: str | None = None,
+        rev: int | None = None,
         absent: bool = False,
     ) -> None:
         """Require a precondition for ``collection/doc_id`` before committing."""
@@ -107,8 +107,8 @@ class Batch:
         path: str,
         collection: str,
         doc_id: str,
-        sha: Optional[str],
-        rev: Optional[int],
+        sha: str | None,
+        rev: int | None,
         absent: bool,
     ) -> None:
         if sha is None and rev is None and not absent:
@@ -142,14 +142,14 @@ class Batch:
             if expected.sha is not None and current_sha != expected.sha:
                 raise ConflictError(f"document {label} changed concurrently")
 
-    def commit(self) -> Optional[str]:
+    def commit(self) -> str | None:
         """Write every queued operation in one commit; return the commit sha."""
         if not self._puts and not self._deletes:
             return None
         self.db._assert_writable()
 
-        puts: Dict[str, Mapping[str, Any]] = {}
-        changes: Dict[str, Dict[str, Optional[Mapping[str, Any]]]] = {}
+        puts: dict[str, Mapping[str, Any]] = {}
+        changes: dict[str, dict[str, Mapping[str, Any] | None]] = {}
         for path, operation in self._puts.items():
             assert operation.document is not None  # noqa: S101 - puts always carry a document
             puts[path] = operation.document
@@ -184,9 +184,9 @@ class Batch:
 
     def __exit__(
         self,
-        exc_type: Optional[Type[BaseException]],
-        exc: Optional[BaseException],
-        tb: Optional[TracebackType],
+        exc_type: type[BaseException] | None,
+        exc: BaseException | None,
+        tb: TracebackType | None,
     ) -> None:
         if exc_type is None:
             self.commit()
@@ -217,7 +217,7 @@ class Writer:
         self.message = message
         self.max_operations = int(max_operations)
         self.max_seconds = float(max_seconds)
-        self.commits: List[str] = []
+        self.commits: list[str] = []
         self._batch = db.batch(message)
         self._since = time.monotonic()
 
@@ -245,7 +245,7 @@ class Writer:
         elif self._batch.operations and time.monotonic() - self._since >= self.max_seconds:
             self.flush()
 
-    def flush(self) -> Optional[str]:
+    def flush(self) -> str | None:
         """Commit everything buffered so far; return the commit sha."""
         sha = self._batch.commit()
         self._since = time.monotonic()
@@ -258,9 +258,9 @@ class Writer:
 
     def __exit__(
         self,
-        exc_type: Optional[Type[BaseException]],
-        exc: Optional[BaseException],
-        tb: Optional[TracebackType],
+        exc_type: type[BaseException] | None,
+        exc: BaseException | None,
+        tb: TracebackType | None,
     ) -> None:
         if exc_type is None:
             self.flush()
@@ -279,15 +279,15 @@ class Transaction:
     """
 
     def __init__(
-        self, db: GitDb, message: str = "gitdb transaction", *, branch: Optional[str] = None
+        self, db: GitDb, message: str = "gitdb transaction", *, branch: str | None = None
     ) -> None:
         self.db = db
         self.message = message
         self.target = db.branch
         self.branch = branch or f"gitdb-tx-{new_id().lower()}"
-        self.base_sha: Optional[str] = None
-        self.head_sha: Optional[str] = None
-        self._view: Optional[GitDb] = None
+        self.base_sha: str | None = None
+        self.head_sha: str | None = None
+        self._view: GitDb | None = None
         self._open = False
 
     # ------------------------------------------------------------- lifecycle
@@ -317,7 +317,7 @@ class Transaction:
         """Return a collection writing to the work branch."""
         return self.view.collection(name)
 
-    def batch(self, message: Optional[str] = None) -> Batch:
+    def batch(self, message: str | None = None) -> Batch:
         """Return a batch writing to the work branch."""
         return self.view.batch(message or self.message)
 
@@ -334,7 +334,7 @@ class Transaction:
         self._open = False
         self._delete_branch()
 
-    def commit(self) -> Optional[str]:
+    def commit(self) -> str | None:
         """Fast-forward the target branch to the work branch head."""
         if not self._open:
             raise ValidationError("transaction is not open")
@@ -365,9 +365,9 @@ class Transaction:
 
     def __exit__(
         self,
-        exc_type: Optional[Type[BaseException]],
-        exc: Optional[BaseException],
-        tb: Optional[TracebackType],
+        exc_type: type[BaseException] | None,
+        exc: BaseException | None,
+        tb: TracebackType | None,
     ) -> None:
         if exc_type is None:
             self.commit()

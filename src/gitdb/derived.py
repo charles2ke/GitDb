@@ -11,7 +11,7 @@ from __future__ import annotations
 import json
 from bisect import bisect_left, bisect_right
 from collections.abc import Iterable, Mapping, Sequence
-from typing import Any, Dict, List, Optional, Tuple
+from typing import Any
 
 from .documents import Document, utcnow
 
@@ -50,9 +50,9 @@ class CollectionConfig:
         manifest_fields: Sequence[str] = (),
     ) -> None:
         self.name = name
-        self.indexes: Tuple[str, ...] = tuple(dict.fromkeys(indexes))
+        self.indexes: tuple[str, ...] = tuple(dict.fromkeys(indexes))
         self.manifest = manifest or bool(manifest_fields)
-        self.manifest_fields: Tuple[str, ...] = tuple(dict.fromkeys(manifest_fields))
+        self.manifest_fields: tuple[str, ...] = tuple(dict.fromkeys(manifest_fields))
 
     @property
     def derived(self) -> bool:
@@ -77,7 +77,7 @@ def index_key(value: Any) -> str:
     return json.dumps(value, sort_keys=True, ensure_ascii=False)
 
 
-def index_values(document: Mapping[str, Any], field: str) -> List[str]:
+def index_values(document: Mapping[str, Any], field: str) -> list[str]:
     """Return every index key a document contributes for ``field``.
 
     Missing fields contribute nothing; list/tuple values are indexed per element
@@ -101,7 +101,7 @@ def empty_index(collection: str, field: str) -> Document:
     }
 
 
-def _index_parts(index: Mapping[str, Any]) -> Tuple[Dict[str, List[str]], Dict[str, List[str]]]:
+def _index_parts(index: Mapping[str, Any]) -> tuple[dict[str, list[str]], dict[str, list[str]]]:
     values = index.get("values")
     ids = index.get("ids")
     # Buckets are kept sorted so ids can be inserted and removed with a binary search.
@@ -116,7 +116,7 @@ def apply_index(
     index: Mapping[str, Any],
     collection: str,
     field: str,
-    changes: Mapping[str, Optional[Mapping[str, Any]]],
+    changes: Mapping[str, Mapping[str, Any] | None],
 ) -> Document:
     """Return ``index`` with ``changes`` applied (``None`` document means delete)."""
     values, ids = _index_parts(index)
@@ -161,7 +161,7 @@ def build_index(
     return apply_index(empty_index(collection, field), collection, field, dict(documents))
 
 
-def lookup_index(index: Mapping[str, Any], value: Any) -> List[str]:
+def lookup_index(index: Mapping[str, Any], value: Any) -> list[str]:
     """Return the document ids stored for ``value``."""
     values = index.get("values")
     if not isinstance(values, Mapping):
@@ -182,14 +182,14 @@ def empty_manifest(collection: str) -> Document:
     }
 
 
-def _projection(document: Mapping[str, Any], fields: Sequence[str]) -> Dict[str, Any]:
+def _projection(document: Mapping[str, Any], fields: Sequence[str]) -> dict[str, Any]:
     return {field: document[field] for field in fields if field in document}
 
 
 def apply_manifest(
     manifest: Mapping[str, Any],
     collection: str,
-    changes: Mapping[str, Optional[Mapping[str, Any]]],
+    changes: Mapping[str, Mapping[str, Any] | None],
     fields: Sequence[str] = (),
 ) -> Document:
     """Return ``manifest`` with ``changes`` applied (``None`` document means delete)."""
@@ -222,14 +222,14 @@ def build_manifest(
     return apply_manifest(empty_manifest(collection), collection, dict(documents), fields)
 
 
-def manifest_ids(manifest: Mapping[str, Any]) -> List[str]:
+def manifest_ids(manifest: Mapping[str, Any]) -> list[str]:
     ids = manifest.get("ids")
     if not isinstance(ids, Iterable) or isinstance(ids, (str, bytes)):
         return []
     return [str(doc_id) for doc_id in ids]
 
 
-def manifest_documents(manifest: Mapping[str, Any]) -> Dict[str, Dict[str, Any]]:
+def manifest_documents(manifest: Mapping[str, Any]) -> dict[str, dict[str, Any]]:
     documents = manifest.get("documents")
     if not isinstance(documents, Mapping):
         return {}

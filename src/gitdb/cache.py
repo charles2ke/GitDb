@@ -9,7 +9,8 @@ which turns most reads into cheap conditional requests.
 from __future__ import annotations
 
 from abc import ABC, abstractmethod
-from typing import Any, Dict, Mapping, Optional
+from collections.abc import Mapping
+from typing import Any
 
 __all__ = ["CacheEntry", "Cache", "MemoryCache", "NullCache"]
 
@@ -26,9 +27,9 @@ class CacheEntry:
 
     def __init__(
         self,
-        sha: Optional[str] = None,
-        etag: Optional[str] = None,
-        document: Optional[Dict[str, Any]] = None,
+        sha: str | None = None,
+        etag: str | None = None,
+        document: dict[str, Any] | None = None,
     ) -> None:
         self.sha = sha
         self.etag = etag
@@ -61,7 +62,7 @@ class Cache(ABC):
     """Minimal cache interface used by :class:`~gitdb.client.GitDb`."""
 
     @abstractmethod
-    def get(self, path: str) -> Optional[CacheEntry]:
+    def get(self, path: str) -> CacheEntry | None:
         """Return the entry stored for ``path`` (or ``None``)."""
 
     @abstractmethod
@@ -85,9 +86,9 @@ class MemoryCache(Cache):
     """An unbounded in-process cache (the default)."""
 
     def __init__(self) -> None:
-        self._entries: Dict[str, CacheEntry] = {}
+        self._entries: dict[str, CacheEntry] = {}
 
-    def get(self, path: str) -> Optional[CacheEntry]:
+    def get(self, path: str) -> CacheEntry | None:
         return self._entries.get(path)
 
     def set(self, path: str, entry: CacheEntry) -> None:
@@ -110,7 +111,7 @@ class MemoryCache(Cache):
 class NullCache(Cache):
     """A cache that stores nothing (``GitDb(cache=False)``)."""
 
-    def get(self, path: str) -> Optional[CacheEntry]:
+    def get(self, path: str) -> CacheEntry | None:
         return None
 
     def set(self, path: str, entry: CacheEntry) -> None:

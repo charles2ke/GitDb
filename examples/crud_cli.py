@@ -12,7 +12,8 @@ import argparse
 import json
 import os
 import sys
-from typing import Any, Mapping, Optional, Sequence
+from collections.abc import Mapping, Sequence
+from typing import Any
 
 from gitdb import GitDb
 
@@ -60,7 +61,7 @@ def make_db(branch: str) -> GitDb:
     return GitDb(repo=repo, token=token, branch=branch)
 
 
-def main(argv: Optional[Sequence[str]] = None) -> None:
+def main(argv: Sequence[str] | None = None) -> None:
     args = parser().parse_args(argv)
     collection = make_db(args.branch).collection(args.collection)
     if args.command == "insert":

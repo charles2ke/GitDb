@@ -3,7 +3,8 @@
 from __future__ import annotations
 
 import json
-from typing import Any, Dict, List, Mapping, Optional
+from collections.abc import Mapping
+from typing import Any
 
 import pytest
 
@@ -25,9 +26,7 @@ def db() -> AsyncGitDb:
     return AsyncGitDb(REPO, token="t0ken", branch="main", root="data", max_retries=2)
 
 
-def json_response(
-    payload: Any, status: int = 200, headers: Optional[Mapping[str, str]] = None
-) -> Any:
+def json_response(payload: Any, status: int = 200, headers: Mapping[str, str] | None = None) -> Any:
     return httpx.Response(status, json=payload, headers=dict(headers) if headers else None)
 
 
@@ -51,7 +50,7 @@ def register_documents(mock: Any, documents: Mapping[str, Mapping[str, Any]]) ->
         )
 
 
-def register_commit_endpoints(mock: Any, blob_shas: Optional[List[str]] = None) -> None:
+def register_commit_endpoints(mock: Any, blob_shas: list[str] | None = None) -> None:
     shas = list(blob_shas or [])
     mock.post(f"{API}/repos/{REPO}/git/blobs").mock(
         side_effect=[json_response({"sha": sha}, 201) for sha in shas] or None
@@ -295,7 +294,7 @@ async def test_etag_revalidation_reuses_the_cached_body(db: AsyncGitDb) -> None:
 
 @respx.mock
 async def test_large_documents_are_read_through_the_blob_api(db: AsyncGitDb) -> None:
-    payload: Dict[str, Any] = contents_payload(ADA, {"_id": "ada"})
+    payload: dict[str, Any] = contents_payload(ADA, {"_id": "ada"})
     payload.update({"content": "", "encoding": "none", "sha": "bigblob"})
     respx.get(f"{CONTENTS}/{ADA}").mock(return_value=json_response(payload))
     respx.get(f"{API}/repos/{REPO}/git/blobs/bigblob").mock(
@@ -306,7 +305,7 @@ async def test_large_documents_are_read_through_the_blob_api(db: AsyncGitDb) -> 
 
 @respx.mock
 async def test_blob_reads_tolerate_a_json_envelope(db: AsyncGitDb) -> None:
-    payload: Dict[str, Any] = contents_payload(ADA, {"_id": "ada"})
+    payload: dict[str, Any] = contents_payload(ADA, {"_id": "ada"})
     payload.update({"content": "", "encoding": "none", "sha": "bigblob"})
     respx.get(f"{CONTENTS}/{ADA}").mock(return_value=json_response(payload))
     respx.get(f"{API}/repos/{REPO}/git/blobs/bigblob").mock(
