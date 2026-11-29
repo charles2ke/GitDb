@@ -29,6 +29,20 @@ project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   empty results are explained instead of showing a blank table, clipped cell
   values are readable on hover, focus moves to the query form after sign-in,
   and status messages are announced through an `aria-live` region.
+- Dependency floors: `requests>=2.34` (includes the 2.32.x/2.33.0 security
+  fixes and ships its own type hints, so `types-requests` left the `dev`
+  extra), `httpx>=0.28.1` for the `async` extra, and `fastapi>=0.164` (which
+  requires a patched Starlette) with `uvicorn>=0.38` for the examples. The
+  `dev` extra moves to current pytest, pytest-asyncio, mypy, ruff, responses
+  and respx, and adds `httpx2`, which Starlette's test client now prefers.
+- CI tests Python 3.11–3.15 and uses the current major versions of the
+  GitHub Actions (checkout v7, setup-python v7, configure-pages v6,
+  upload-pages-artifact v5, deploy-pages v5).
+
+### Removed
+
+- Support for Python 3.9 and 3.10, which are end-of-life; Python 3.11 or newer
+  is now required.
 
 ### Planned
 
