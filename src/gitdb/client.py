@@ -1422,7 +1422,7 @@ class Collection:
             return len(documents)
         commit_message = message or f"import {len(documents)} records into {self.name}"
         with self.db.batch(message=commit_message) as batch:
-            for doc_id, document in zip(ids, documents):
+            for doc_id, document in zip(ids, documents, strict=True):
                 payload = dict(document)
                 # Metadata is regenerated on write, so never carry it over.
                 for key in ("_id", "_rev", "_created_at", "_updated_at"):

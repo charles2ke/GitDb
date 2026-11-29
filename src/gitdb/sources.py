@@ -131,7 +131,7 @@ def from_dbapi(cursor: Any, *, fetch_size: int = FETCH_SIZE) -> Iterator[Dict[st
                 raise ValidationError(
                     f"row has {len(values)} values but the cursor describes {len(columns)} columns"
                 )
-            yield normalize_record(dict(zip(columns, values)))
+            yield normalize_record(dict(zip(columns, values, strict=True)))
 
 
 def from_sql(

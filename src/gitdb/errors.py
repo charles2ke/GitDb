@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from datetime import datetime, timezone
+from datetime import UTC, datetime
 from typing import Optional
 
 __all__ = [
@@ -58,7 +58,7 @@ class RateLimitError(GitDbError):
         """The moment the rate limit window resets, as an aware UTC datetime."""
         if self.reset is None:
             return None
-        return datetime.fromtimestamp(self.reset, tz=timezone.utc)
+        return datetime.fromtimestamp(self.reset, tz=UTC)
 
 
 class AuthError(GitDbError):

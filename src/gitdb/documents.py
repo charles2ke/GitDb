@@ -5,7 +5,7 @@ from __future__ import annotations
 import base64
 import json
 from collections.abc import Mapping
-from datetime import datetime, timezone
+from datetime import UTC, datetime
 from typing import Any, Dict, Optional, Union
 
 from .errors import ValidationError
@@ -29,7 +29,7 @@ BLOB_MODE = "100644"
 
 def utcnow() -> str:
     """Return the current time as an RFC 3339 UTC timestamp."""
-    return datetime.now(timezone.utc).isoformat(timespec="seconds").replace("+00:00", "Z")
+    return datetime.now(UTC).isoformat(timespec="seconds").replace("+00:00", "Z")
 
 
 def dump_document(document: Mapping[str, Any]) -> bytes:

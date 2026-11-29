@@ -1,7 +1,7 @@
 # GitDb
 
 [![CI](https://github.com/charles2ke/GitDb/actions/workflows/ci.yml/badge.svg)](https://github.com/charles2ke/GitDb/actions/workflows/ci.yml)
-[![Python](https://img.shields.io/badge/python-3.9%2B-blue.svg)](https://www.python.org/downloads/)
+[![Python](https://img.shields.io/badge/python-3.11%2B-blue.svg)](https://www.python.org/downloads/)
 [![License](https://img.shields.io/badge/license-Apache--2.0-blue.svg)](LICENSE)
 
 Use a GitHub repository as a lightweight document database.
@@ -81,7 +81,7 @@ From a local clone (editable, with the development extras):
 pip install -e ".[dev]"
 ```
 
-Requires Python 3.9+ and `requests`; the async client additionally needs `httpx`.
+Requires Python 3.11+ and `requests`; the async client additionally needs `httpx`.
 
 Writes need a token with **Contents: Read and write** on the data repository
 (classic tokens: the `repo` scope); reads of a private repository need

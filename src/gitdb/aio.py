@@ -138,8 +138,8 @@ class AsyncGitDb:
         )
         self.cache: Cache = _make_cache(cache)
         self._collections: Dict[str, AsyncCollection] = {}
-        # Created lazily: on Python 3.9 a Semaphore built outside a running loop
-        # binds itself to the wrong loop.
+        # Created per running loop: asyncio primitives bind to the first loop that
+        # waits on them, so one Semaphore cannot be shared across event loops.
         self._semaphore: Optional[asyncio.Semaphore] = None
         self._semaphore_loop: Optional[asyncio.AbstractEventLoop] = None
         self._resolved_ref: Optional[str] = ref

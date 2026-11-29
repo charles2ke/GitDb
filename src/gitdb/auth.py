@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import threading
 import time
-from datetime import datetime, timezone
+from datetime import UTC, datetime
 from typing import Any, Callable, Optional, Tuple, Union
 
 from .errors import AuthError
@@ -23,7 +23,7 @@ def _as_epoch(expires_at: Any) -> Optional[float]:
     if isinstance(expires_at, (int, float)):
         return float(expires_at)
     if isinstance(expires_at, datetime):
-        moment = expires_at if expires_at.tzinfo else expires_at.replace(tzinfo=timezone.utc)
+        moment = expires_at if expires_at.tzinfo else expires_at.replace(tzinfo=UTC)
         return moment.timestamp()
     if isinstance(expires_at, str):
         text = expires_at.replace("Z", "+00:00")
@@ -31,7 +31,7 @@ def _as_epoch(expires_at: Any) -> Optional[float]:
             parsed = datetime.fromisoformat(text)
         except ValueError:
             return None
-        moment = parsed if parsed.tzinfo else parsed.replace(tzinfo=timezone.utc)
+        moment = parsed if parsed.tzinfo else parsed.replace(tzinfo=UTC)
         return moment.timestamp()
     return None
 

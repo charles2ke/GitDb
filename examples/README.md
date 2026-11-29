@@ -1,6 +1,6 @@
 # GitDb sample clients
 
-All examples need Python 3.9+, an installed `gitdb-py`, and a scratch GitHub
+All examples need Python 3.11+, an installed `gitdb-py`, and a scratch GitHub
 repository. Create a fine-grained personal access token with **Contents:
 Read and write** permission for that repository, then configure:
 

@@ -5,7 +5,7 @@ from __future__ import annotations
 import threading
 import time
 from collections.abc import Mapping
-from datetime import datetime, timezone
+from datetime import UTC, datetime
 from typing import Optional
 
 __all__ = ["RateLimit", "RateLimiter"]
@@ -90,7 +90,7 @@ class RateLimit:
         """The moment the window resets, as an aware UTC datetime."""
         if self.reset is None:
             return None
-        return datetime.fromtimestamp(self.reset, tz=timezone.utc)
+        return datetime.fromtimestamp(self.reset, tz=UTC)
 
     @property
     def seconds_until_reset(self) -> float:
