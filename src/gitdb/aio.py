@@ -1432,7 +1432,8 @@ class AsyncWriter:
         if exc_type is None:
             await self.flush()
         else:
-            self._batch.discard()
+            async with self._lock:
+                self._batch.discard()
 
 
 class AsyncTransaction:
