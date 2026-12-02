@@ -294,8 +294,10 @@ class RangeLookup:
         self._bounded = False
         self._position = 0
 
-    def next_ids(self) -> list[str]:
-        """Return the ids to read next, or an empty list once the results are final."""
+    def next_ids(self, max_ids: int = 100) -> list[str]:
+        """Return up to ``max_ids`` ids to read next, or empty once results are final."""
+        if max_ids < 1:
+            raise ValidationError("max_ids must be >= 1")
         start = self._position
         if self._limit == 0:
             return []
@@ -309,6 +311,7 @@ class RangeLookup:
             self._found.sort(key=_BY_VALUE_THEN_ID)
             value, doc_id, _ = self._found[self._limit - 1]
             end = bisect_left(self._candidates, (value, doc_id), lo=start)
+        end = min(end, start + max_ids)
         self._position = end
         return [doc_id for _, doc_id in self._candidates[start:end]]
 

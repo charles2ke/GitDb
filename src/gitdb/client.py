@@ -1369,20 +1369,27 @@ class Collection:
         return self._lookup(RangeLookup(field, prefix=prefix, limit=limit))
 
     def _lookup(self, lookup: RangeLookup) -> builtins.list[Document]:
-        if lookup.field in self.config.indexes:
+        revalidate = lookup.field in self.config.indexes
+        if revalidate:
             index, _ = self.db._read(self.db.index_path(self.name, lookup.field))
             if index is None:
                 return []
             lookup.use_index(index)
         else:
             lookup.use_ids(self.list())
-        while ids := lookup.next_ids():
+        while ids := lookup.next_ids(SCAN_CHUNK):
             for start in range(0, len(ids), SCAN_CHUNK):
-                lookup.add(self._documents_by_id(ids[start : start + SCAN_CHUNK]))
+                lookup.add(
+                    self._documents_by_id(ids[start : start + SCAN_CHUNK], revalidate=revalidate)
+                )
         return lookup.results()
 
-    def _documents_by_id(self, ids: Sequence[str]) -> dict[str, Document]:
+    def _documents_by_id(
+        self, ids: Sequence[str], *, revalidate: bool = False
+    ) -> dict[str, Document]:
         entries = self._entries_for(ids)
+        if revalidate:
+            entries = [TreeEntry(entry.path, None) for entry in entries]
         fetched = self.db._read_many(entries)
         return {
             doc_id: fetched[entry.path]

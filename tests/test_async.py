@@ -536,10 +536,13 @@ def register_transaction(mock: Any, publish: Any = None) -> None:
 @respx.mock
 async def test_transaction_fast_forwards_the_target_branch(db: AsyncGitDb) -> None:
     register_transaction(respx)
+    cached_path = "data/users/ada.json"
+    db._store(cached_path, sha="old", document={"_id": "ada", "age": 20})
     async with db.transaction(branch="work") as tx:
         assert tx.view.branch == "work"
         assert tx.collection("users").db is tx.view
     assert tx.head_sha == "commit5"
+    assert db.cache.get(cached_path) is None
     assert await db.resolve_ref() == "commit5"
 
     created = json.loads(respx.calls[1].request.content)
@@ -640,6 +643,26 @@ async def test_find_range_reads_the_index_and_find_prefix_scans() -> None:
     assert not listed()
     assert [doc["_id"] for doc in await users.find_prefix("name", "A")] == ["ada"]
     assert listed()
+
+
+@respx.mock
+async def test_find_range_revalidates_cached_candidate_documents() -> None:
+    db = AsyncGitDb(REPO, token="t", indexes={"users": ["age"]})
+    path = "data/users/ada.json"
+    db._store(path, sha="old", document={"_id": "ada", "age": 20})
+    index_path = "data/_index/users/age.json"
+    index = build_index("users", "age", {"ada": {"_id": "ada", "age": 30}})
+    respx.get(f"{CONTENTS}/{index_path}").mock(
+        return_value=json_response(contents_payload(index_path, index))
+    )
+    respx.get(f"{CONTENTS}/{path}").mock(
+        return_value=json_response(contents_payload(path, {"_id": "ada", "age": 30}, "new"))
+    )
+
+    matches = await db.collection("users").find_range("age", gte=25)
+
+    assert [doc["age"] for doc in matches] == [30]
+    assert len(respx.calls) == 2
 
 
 @respx.mock

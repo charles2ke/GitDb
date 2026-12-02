@@ -159,6 +159,25 @@ def test_range_lookup_with_a_limit_keeps_reading_while_a_candidate_could_sort_fi
     assert found == ["y"]
 
 
+def test_range_lookup_bounds_candidate_batches_before_rechecking_the_cutoff() -> None:
+    documents = {
+        "wide": {"_id": "wide", "n": ["0", 1_000_000]},
+        **{f"n{value}": {"_id": f"n{value}", "n": value} for value in range(1, 21)},
+    }
+    lookup = RangeLookup("n", gte=0, limit=1)
+    lookup.use_index(build_index("users", "n", documents))
+
+    first = lookup.next_ids(max_ids=10)
+    lookup.add({doc_id: documents[doc_id] for doc_id in first})
+    second = lookup.next_ids(max_ids=10)
+    lookup.add({doc_id: documents[doc_id] for doc_id in second})
+
+    assert first == ["wide"]
+    assert len(second) == 10
+    assert lookup.next_ids(max_ids=10) == []
+    assert [document["_id"] for document in lookup.results()] == ["n1"]
+
+
 @pytest.mark.parametrize(
     "kwargs",
     [{}, {"gte": 1, "lt": "z"}, {"gte": True}, {"prefix": 7}, {"gte": 1, "limit": -1}],
@@ -288,6 +307,32 @@ def test_find_range_reads_only_the_documents_the_index_nominates() -> None:
     assert [doc["_id"] for doc in matches] == ["bob", "cy", "ada"]
     # The index plus the four documents filed under keys in range: no listing.
     assert len(responses.calls) == 5
+
+
+@responses.activate
+def test_find_range_revalidates_cached_candidate_documents() -> None:
+    db = GitDb(REPO, token="t", indexes={"users": ["age"]})
+    path = "data/users/ada.json"
+    db._store(path, sha="old", document={"_id": "ada", "age": 20})
+    index_path = "data/_index/users/age.json"
+    index = build_index("users", "age", {"ada": {"_id": "ada", "age": 30}})
+    responses.add(
+        responses.GET,
+        contents_url(index_path),
+        json=contents_payload(index_path, index),
+        status=200,
+    )
+    responses.add(
+        responses.GET,
+        contents_url(path),
+        json=contents_payload(path, {"_id": "ada", "age": 30}, sha="new"),
+        status=200,
+    )
+
+    matches = db.collection("users").find_range("age", gte=25)
+
+    assert [doc["age"] for doc in matches] == [30]
+    assert len(responses.calls) == 2
 
 
 @responses.activate

@@ -1187,20 +1187,29 @@ class AsyncCollection:
         return await self._lookup(RangeLookup(field, prefix=prefix, limit=limit))
 
     async def _lookup(self, lookup: RangeLookup) -> builtins.list[Document]:
-        if lookup.field in self.config.indexes:
+        revalidate = lookup.field in self.config.indexes
+        if revalidate:
             index, _ = await self.db._read(self.db.index_path(self.name, lookup.field))
             if index is None:
                 return []
             lookup.use_index(index)
         else:
             lookup.use_ids(await self.list())
-        while ids := lookup.next_ids():
+        while ids := lookup.next_ids(SCAN_CHUNK):
             for start in range(0, len(ids), SCAN_CHUNK):
-                lookup.add(await self._documents_by_id(ids[start : start + SCAN_CHUNK]))
+                lookup.add(
+                    await self._documents_by_id(
+                        ids[start : start + SCAN_CHUNK], revalidate=revalidate
+                    )
+                )
         return lookup.results()
 
-    async def _documents_by_id(self, ids: Sequence[str]) -> dict[str, Document]:
+    async def _documents_by_id(
+        self, ids: Sequence[str], *, revalidate: bool = False
+    ) -> dict[str, Document]:
         entries = self._entries_for(ids)
+        if revalidate:
+            entries = [TreeEntry(entry.path, None) for entry in entries]
         fetched = await self.db._read_many(entries)
         return {
             doc_id: fetched[entry.path]
@@ -1520,6 +1529,7 @@ class AsyncTransaction:
                 status=exc.status,
             ) from exc
         self.db._resolved_ref = head
+        self.db.invalidate()
         await self._delete_branch()
         return head
 
