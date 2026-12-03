@@ -22,8 +22,9 @@ from __future__ import annotations
 import argparse
 import os
 import sqlite3
+from collections.abc import Iterable, Mapping, Sequence
 from pathlib import Path
-from typing import Any, Iterable, Mapping, Optional, Sequence
+from typing import Any
 
 from gitdb import GitDb, from_mongo, from_sql
 
@@ -68,7 +69,7 @@ def parser() -> argparse.ArgumentParser:
     return result
 
 
-def main(argv: Optional[Sequence[str]] = None) -> None:
+def main(argv: Sequence[str] | None = None) -> None:
     args = parser().parse_args(argv)
     repo, token = os.environ.get("GITDB_REPO"), os.environ.get("GITHUB_TOKEN")
     if not repo or not token:

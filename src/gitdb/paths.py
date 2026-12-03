@@ -2,8 +2,6 @@
 
 from __future__ import annotations
 
-from typing import List, Optional
-
 from .errors import ValidationError
 from .ids import validate_id, validate_name
 
@@ -36,9 +34,9 @@ class PathResolver:
         validate_name(collection)
         return self._under_root(collection)
 
-    def shard_for(self, doc_id: str) -> List[str]:
+    def shard_for(self, doc_id: str) -> list[str]:
         """Return the shard directory names for ``doc_id`` (empty without sharding)."""
-        shards: List[str] = []
+        shards: list[str] = []
         for level in range(self.shard_depth):
             start = level * self.shard_width
             chunk = doc_id[start : start + self.shard_width]
@@ -63,6 +61,6 @@ class PathResolver:
         return self._under_root(MANIFEST_DIR, f"{collection}.json")
 
     @staticmethod
-    def id_from_path(path: str) -> Optional[str]:
+    def id_from_path(path: str) -> str | None:
         name = path.rsplit("/", 1)[-1]
         return name[:-5] if name.endswith(".json") else None

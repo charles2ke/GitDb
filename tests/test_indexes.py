@@ -1,12 +1,15 @@
 from __future__ import annotations
 
 import json
-from typing import Any, Dict, List
+from collections.abc import Mapping
+from typing import Any
 
+import pytest
 import responses
 
-from gitdb import GitDb
+from gitdb import GitDb, ValidationError
 from gitdb.derived import (
+    RangeLookup,
     apply_index,
     apply_manifest,
     build_index,
@@ -37,7 +40,7 @@ def indexed_db(**kwargs: Any) -> GitDb:
     return GitDb(REPO, token="t", indexes={"users": ["email"]}, **kwargs)
 
 
-def blob_bodies() -> List[Dict[str, Any]]:
+def blob_bodies() -> list[dict[str, Any]]:
     return [
         decode(json.loads(call.request.body)["content"])
         for call in responses.calls
@@ -94,6 +97,94 @@ def test_build_index_groups_documents_by_value() -> None:
     )
     assert lookup_index(index, "core") == ["ada", "bob"]
     assert lookup_index(index, "ops") == ["cy"]
+
+
+PEOPLE = {
+    "ada": {"_id": "ada", "age": 36, "tags": ["math", "poetry"]},
+    "bob": {"_id": "bob", "age": 25, "tags": ["ops"]},
+    "cy": {"_id": "cy", "age": 25.0},
+    "dan": {"_id": "dan", "age": 40},
+    "eve": {"_id": "eve", "age": "30", "tags": "music"},
+    "fay": {"_id": "fay", "age": True, "tags": [7]},
+}
+
+
+def run_lookup(
+    lookup: RangeLookup, documents: Mapping[str, dict[str, Any]], *, indexed: bool = True
+) -> tuple[list[list[str]], list[str]]:
+    """Drive a lookup the way the clients do: return the reads it asked for and the ids found."""
+    if indexed:
+        lookup.use_index(build_index("users", lookup.field, documents))
+    else:
+        lookup.use_ids(sorted(documents))
+    reads = []
+    while ids := lookup.next_ids():
+        reads.append(ids)
+        lookup.add({doc_id: documents[doc_id] for doc_id in ids})
+    return reads, [document["_id"] for document in lookup.results()]
+
+
+@pytest.mark.parametrize("indexed", [True, False])
+def test_range_lookup_compares_typed_values_and_orders_by_value(indexed: bool) -> None:
+    # "30" and True are filed under keys that look like numbers but are not numbers.
+    _, found = run_lookup(RangeLookup("age", gte=25, lt=40), PEOPLE, indexed=indexed)
+    assert found == ["bob", "cy", "ada"]
+
+    # A list matches through any element and sorts by its smallest matching one.
+    _, found = run_lookup(RangeLookup("tags", gte="n"), PEOPLE, indexed=indexed)
+    assert found == ["bob", "ada"]
+
+    _, found = run_lookup(RangeLookup("tags", prefix="m"), PEOPLE, indexed=indexed)
+    assert found == ["ada", "eve"]
+    _, found = run_lookup(RangeLookup("tags", prefix="7"), PEOPLE, indexed=indexed)
+    assert found == []
+
+
+def test_range_lookup_reads_only_the_candidates_a_limit_needs() -> None:
+    documents = {doc_id: {"_id": doc_id, "n": n} for n, doc_id in enumerate("abcd")}
+
+    assert run_lookup(RangeLookup("n", gte=0, limit=2), documents) == ([["a", "b"]], ["a", "b"])
+    assert run_lookup(RangeLookup("n", gte=0, limit=0), documents) == ([], [])
+
+
+def test_range_lookup_with_a_limit_keeps_reading_while_a_candidate_could_sort_first() -> None:
+    documents = {
+        "s": {"_id": "s", "n": "1"},
+        # Filed under "2" and "9", but only 9 is a number.
+        "x": {"_id": "x", "n": ["2", 9]},
+        "y": {"_id": "y", "n": 5},
+        "z": {"_id": "z", "n": 7},
+    }
+    _, found = run_lookup(RangeLookup("n", gte=0, limit=1), documents)
+    assert found == ["y"]
+
+
+def test_range_lookup_bounds_candidate_batches_before_rechecking_the_cutoff() -> None:
+    documents = {
+        "wide": {"_id": "wide", "n": ["0", 1_000_000]},
+        **{f"n{value}": {"_id": f"n{value}", "n": value} for value in range(1, 21)},
+    }
+    lookup = RangeLookup("n", gte=0, limit=1)
+    lookup.use_index(build_index("users", "n", documents))
+
+    first = lookup.next_ids(max_ids=10)
+    lookup.add({doc_id: documents[doc_id] for doc_id in first})
+    second = lookup.next_ids(max_ids=10)
+    lookup.add({doc_id: documents[doc_id] for doc_id in second})
+
+    assert first == ["wide"]
+    assert len(second) == 10
+    assert lookup.next_ids(max_ids=10) == []
+    assert [document["_id"] for document in lookup.results()] == ["n1"]
+
+
+@pytest.mark.parametrize(
+    "kwargs",
+    [{}, {"gte": 1, "lt": "z"}, {"gte": True}, {"prefix": 7}, {"gte": 1, "limit": -1}],
+)
+def test_range_lookup_rejects_invalid_bounds(kwargs: dict[str, Any]) -> None:
+    with pytest.raises(ValidationError):
+        RangeLookup("n", **kwargs)
 
 
 def test_manifest_tracks_ids_and_projections() -> None:
@@ -194,6 +285,67 @@ def test_find_by_on_a_missing_index_returns_nothing() -> None:
 def test_find_by_falls_back_to_a_scan_for_unindexed_fields(db: GitDb) -> None:
     register_documents({"ada": {"_id": "ada", "name": "Ada"}, "bob": {"_id": "bob", "name": "Bob"}})
     assert [doc["_id"] for doc in db.collection("users").find_by("name", "Bob")] == ["bob"]
+
+
+@responses.activate
+def test_find_range_reads_only_the_documents_the_index_nominates() -> None:
+    db = GitDb(REPO, token="t", indexes={"users": ["age"]})
+    path = "data/_index/users/age.json"
+    index = build_index("users", "age", PEOPLE)
+    responses.add(responses.GET, contents_url(path), json=contents_payload(path, index), status=200)
+    for doc_id in ("ada", "bob", "cy", "eve"):
+        document_path = f"data/users/{doc_id}.json"
+        responses.add(
+            responses.GET,
+            contents_url(document_path),
+            json=contents_payload(document_path, PEOPLE[doc_id]),
+            status=200,
+        )
+
+    matches = db.collection("users").find_range("age", gte=25, lt=40)
+
+    assert [doc["_id"] for doc in matches] == ["bob", "cy", "ada"]
+    # The index plus the four documents filed under keys in range: no listing.
+    assert len(responses.calls) == 5
+
+
+@responses.activate
+def test_find_range_revalidates_cached_candidate_documents() -> None:
+    db = GitDb(REPO, token="t", indexes={"users": ["age"]})
+    path = "data/users/ada.json"
+    db._store(path, sha="old", document={"_id": "ada", "age": 20})
+    index_path = "data/_index/users/age.json"
+    index = build_index("users", "age", {"ada": {"_id": "ada", "age": 30}})
+    responses.add(
+        responses.GET,
+        contents_url(index_path),
+        json=contents_payload(index_path, index),
+        status=200,
+    )
+    responses.add(
+        responses.GET,
+        contents_url(path),
+        json=contents_payload(path, {"_id": "ada", "age": 30}, sha="new"),
+        status=200,
+    )
+
+    matches = db.collection("users").find_range("age", gte=25)
+
+    assert [doc["age"] for doc in matches] == [30]
+    assert len(responses.calls) == 2
+
+
+@responses.activate
+def test_find_prefix_scans_unindexed_fields_and_orders_by_value(db: GitDb) -> None:
+    register_documents(
+        {
+            "u1": {"_id": "u1", "name": "Adam"},
+            "u2": {"_id": "u2", "name": "Ada"},
+            "u3": {"_id": "u3", "name": "Bob"},
+        }
+    )
+    matches = db.collection("users").find_prefix("name", "Ad")
+    assert [doc["_id"] for doc in matches] == ["u2", "u1"]
 
 
 @responses.activate

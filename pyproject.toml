@@ -7,7 +7,7 @@ name = "gitdb-py"
 version = "0.2.0"
 description = "Use a GitHub repository as a lightweight document database."
 readme = "README.md"
-requires-python = ">=3.9"
+requires-python = ">=3.11"
 license = { file = "LICENSE" }
 authors = [{ name = "GitDb contributors" }]
 keywords = ["github", "database", "json", "storage", "git"]
@@ -16,32 +16,33 @@ classifiers = [
     "Intended Audience :: Developers",
     "License :: OSI Approved :: Apache Software License",
     "Programming Language :: Python :: 3",
-    "Programming Language :: Python :: 3.9",
-    "Programming Language :: Python :: 3.10",
     "Programming Language :: Python :: 3.11",
     "Programming Language :: Python :: 3.12",
+    "Programming Language :: Python :: 3.13",
+    "Programming Language :: Python :: 3.14",
+    "Programming Language :: Python :: 3.15",
     "Topic :: Database",
     "Typing :: Typed",
 ]
-dependencies = ["requests>=2.25"]
+dependencies = ["requests>=2.34"]
 
 [project.optional-dependencies]
-async = ["httpx>=0.24"]
+async = ["httpx>=0.28.1"]
 examples = [
-    "httpx>=0.24",
-    "fastapi>=0.115",
-    "uvicorn>=0.30",
+    "httpx>=0.28.1",
+    "fastapi>=0.164",
+    "uvicorn>=0.38",
 ]
 dev = [
-    "pytest>=7",
-    "responses>=0.23",
-    "ruff>=0.4",
-    "mypy>=1.5",
-    "types-requests",
-    "httpx>=0.24",
-    "respx>=0.20",
-    "pytest-asyncio>=0.21",
-    "fastapi>=0.115",
+    "pytest>=9.1",
+    "responses>=0.26",
+    "ruff>=0.17",
+    "mypy>=2.4",
+    "httpx>=0.28.1",
+    "httpx2>=2.0",
+    "respx>=0.23.1",
+    "pytest-asyncio>=1.4.1",
+    "fastapi>=0.164",
 ]
 
 [project.urls]
@@ -54,13 +55,11 @@ packages = ["src/gitdb"]
 
 [tool.ruff]
 line-length = 100
-target-version = "py39"
+target-version = "py311"
 src = ["src", "tests", "examples"]
 
 [tool.ruff.lint]
 select = ["E", "F", "I", "UP", "B", "W"]
-# Keep typing.List/Optional so runtime aliases stay valid on Python 3.9.
-ignore = ["UP006", "UP007", "UP035", "UP045"]
 
 [tool.ruff.lint.isort]
 known-first-party = ["gitdb", "tests"]
@@ -77,3 +76,4 @@ ignore_missing_imports = true
 [tool.pytest.ini_options]
 testpaths = ["tests"]
 asyncio_mode = "auto"
+asyncio_default_fixture_loop_scope = "function"

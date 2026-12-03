@@ -1,7 +1,7 @@
 from __future__ import annotations
 
 import json
-from typing import Any, Dict, List
+from typing import Any
 
 import pytest
 import responses
@@ -247,7 +247,7 @@ def test_small_documents_still_use_the_contents_api(db: GitDb) -> None:
 
 @responses.activate
 def test_oversized_contents_response_falls_back_to_the_blob(db: GitDb) -> None:
-    payload: Dict[str, Any] = contents_payload(ADA, {"_id": "ada"})
+    payload: dict[str, Any] = contents_payload(ADA, {"_id": "ada"})
     payload.update({"content": "", "encoding": "none", "sha": "bigblob", "size": 3_000_000})
     responses.add(responses.GET, contents_url(ADA), json=payload, status=200)
     responses.add(responses.GET, blob_url("bigblob"), json={"_id": "ada", "name": "huge"})
@@ -257,7 +257,7 @@ def test_oversized_contents_response_falls_back_to_the_blob(db: GitDb) -> None:
 
 @responses.activate
 def test_blob_reads_tolerate_a_json_envelope(db: GitDb) -> None:
-    payload: Dict[str, Any] = contents_payload(ADA, {"_id": "ada"})
+    payload: dict[str, Any] = contents_payload(ADA, {"_id": "ada"})
     payload.update({"content": "", "encoding": "none", "sha": "bigblob"})
     responses.add(responses.GET, contents_url(ADA), json=payload, status=200)
     responses.add(
@@ -318,7 +318,7 @@ def test_graphql_bulk_fetch_collapses_reads() -> None:
 @responses.activate
 def test_graphql_batches_are_chunked() -> None:
     db = GitDb(REPO, token="t", use_graphql=True, graphql_batch_size=1)
-    ids: List[str] = ["ada", "bob"]
+    ids: list[str] = ["ada", "bob"]
     responses.add(
         responses.GET,
         tree_url("main:data/users"),

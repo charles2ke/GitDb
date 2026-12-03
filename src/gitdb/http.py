@@ -5,7 +5,7 @@ from __future__ import annotations
 import random
 import time
 from collections.abc import Mapping
-from typing import Any, Dict, List, Optional
+from typing import Any
 
 import requests
 
@@ -55,9 +55,9 @@ def graphql_url_for(api_url: str) -> str:
 
 
 def default_headers(
-    token: Optional[str] = None,
-    extra: Optional[Mapping[str, Optional[str]]] = None,
-) -> Dict[str, str]:
+    token: str | None = None,
+    extra: Mapping[str, str | None] | None = None,
+) -> dict[str, str]:
     """Return the headers every GitHub request carries."""
     headers = {
         "Accept": "application/vnd.github+json",
@@ -73,13 +73,13 @@ def default_headers(
 
 def backoff_seconds(
     attempt: int,
-    headers: Optional[Mapping[str, str]] = None,
+    headers: Mapping[str, str] | None = None,
     *,
     backoff_factor: float = 0.5,
     max_backoff: float = 60.0,
 ) -> float:
     """Return how long to wait before retrying, honouring GitHub's own hints."""
-    retry_after: Optional[float] = None
+    retry_after: float | None = None
     if headers is not None:
         raw = headers.get("Retry-After")
         if raw:
@@ -171,17 +171,17 @@ class GitHubClient:
 
     def __init__(
         self,
-        token: Optional[str] = None,
+        token: str | None = None,
         *,
         api_url: str = DEFAULT_API_URL,
-        session: Optional[requests.Session] = None,
+        session: requests.Session | None = None,
         max_retries: int = 3,
         backoff_factor: float = 0.5,
         max_backoff: float = 60.0,
         timeout: float = 30.0,
-        auth: Optional[Any] = None,
+        auth: Any | None = None,
         pace_requests: bool = True,
-        graphql_url: Optional[str] = None,
+        graphql_url: str | None = None,
     ) -> None:
         self.api_url = api_url.rstrip("/")
         self.graphql_url = graphql_url or graphql_url_for(self.api_url)
@@ -196,10 +196,10 @@ class GitHubClient:
             self.session.auth = auth
 
     # ------------------------------------------------------------------ utils
-    def _headers(self, extra: Optional[Mapping[str, str]] = None) -> Dict[str, str]:
+    def _headers(self, extra: Mapping[str, str] | None = None) -> dict[str, str]:
         return default_headers(self.token, extra)
 
-    def _sleep_for(self, attempt: int, response: Optional[requests.Response]) -> float:
+    def _sleep_for(self, attempt: int, response: requests.Response | None) -> float:
         """Return the number of seconds to wait before the next attempt."""
         return backoff_seconds(
             attempt,
@@ -222,7 +222,7 @@ class GitHubClient:
 
     # ------------------------------------------------------------- rate limit
     @property
-    def rate_limit_state(self) -> Optional[RateLimit]:
+    def rate_limit_state(self) -> RateLimit | None:
         """The most recent rate limit seen in a response header."""
         return self.limiter.state
 
@@ -242,9 +242,9 @@ class GitHubClient:
         method: str,
         path: str,
         *,
-        params: Optional[Mapping[str, Any]] = None,
-        json: Optional[Any] = None,
-        headers: Optional[Mapping[str, str]] = None,
+        params: Mapping[str, Any] | None = None,
+        json: Any | None = None,
+        headers: Mapping[str, str] | None = None,
         allow_404: bool = False,
     ) -> requests.Response:
         """Send a request and translate GitHub errors into GitDb exceptions.
@@ -254,7 +254,7 @@ class GitHubClient:
         Modified`` replies to conditional requests are returned as-is.
         """
         url = path if path.startswith("http") else f"{self.api_url}/{path.lstrip('/')}"
-        last_error: Optional[GitDbError] = None
+        last_error: GitDbError | None = None
         for attempt in range(self.max_retries + 1):
             self._pace()
             try:
@@ -316,7 +316,7 @@ class GitHubClient:
     def get_json(self, path: str, **kwargs: Any) -> Any:
         return self.request("GET", path, **kwargs).json()
 
-    def graphql(self, query: str, variables: Optional[Mapping[str, Any]] = None) -> Any:
+    def graphql(self, query: str, variables: Mapping[str, Any] | None = None) -> Any:
         """Run a GraphQL query and return its ``data`` payload."""
         if not self.token and self.session.auth is None:
             raise AuthError("the GraphQL API requires authentication")
@@ -331,7 +331,7 @@ class GitHubClient:
         self.session.close()
 
 
-def graphql_error(errors: List[Any]) -> GitDbError:
+def graphql_error(errors: list[Any]) -> GitDbError:
     """Translate a GraphQL ``errors`` array into a GitDb exception."""
     messages = []
     rate_limited = False

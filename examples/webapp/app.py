@@ -9,8 +9,9 @@ snapshot; POST and DELETE requests write to the configured scratch repository.
 from __future__ import annotations
 
 import os
+from collections.abc import AsyncIterator, Mapping
 from contextlib import asynccontextmanager
-from typing import Any, AsyncIterator, Mapping, Optional
+from typing import Any
 
 from fastapi import FastAPI, HTTPException
 
@@ -24,7 +25,7 @@ def make_db() -> GitDb:
     return GitDb(repo=repo, token=token)
 
 
-def create_app(db: Optional[GitDb] = None) -> FastAPI:
+def create_app(db: GitDb | None = None) -> FastAPI:
     database = db
 
     @asynccontextmanager

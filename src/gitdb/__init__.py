@@ -31,7 +31,7 @@ from .sources import (
 )
 
 if TYPE_CHECKING:  # pragma: no cover - import cycle free type hints
-    from .aio import AsyncBatch, AsyncCollection, AsyncGitDb
+    from .aio import AsyncBatch, AsyncCollection, AsyncGitDb, AsyncTransaction, AsyncWriter
 
 __version__ = "0.2.0"
 
@@ -41,6 +41,8 @@ __all__ = [
     "AsyncGitDb",
     "AsyncCollection",
     "AsyncBatch",
+    "AsyncWriter",
+    "AsyncTransaction",
     "Batch",
     "Writer",
     "Transaction",
@@ -78,7 +80,7 @@ __all__ = [
 
 #: The asyncio client lives behind the optional ``async`` extra, so it is only
 #: imported when actually asked for. ``pip install "gitdb-py[async]"``.
-_ASYNC_EXPORTS = {"AsyncGitDb", "AsyncCollection", "AsyncBatch"}
+_ASYNC_EXPORTS = {"AsyncGitDb", "AsyncCollection", "AsyncBatch", "AsyncWriter", "AsyncTransaction"}
 
 
 def __getattr__(name: str) -> Any:
