@@ -646,6 +646,31 @@ async def test_find_range_reads_the_index_and_find_prefix_scans() -> None:
 
 
 @respx.mock
+async def test_find_range_bounds_reads_before_rechecking_the_cutoff() -> None:
+    documents = {
+        "wide": {"_id": "wide", "n": ["0", 1_000_000]},
+        **{f"n{value}": {"_id": f"n{value}", "n": value} for value in range(1, 2 * SCAN_CHUNK + 1)},
+    }
+    index_path = "data/_index/users/n.json"
+    respx.get(f"{CONTENTS}/{index_path}").mock(
+        return_value=json_response(
+            contents_payload(index_path, build_index("users", "n", documents))
+        )
+    )
+    for doc_id in ["wide", *(f"n{value}" for value in range(1, SCAN_CHUNK + 1))]:
+        path = f"data/users/{doc_id}.json"
+        respx.get(f"{CONTENTS}/{path}").mock(
+            return_value=json_response(contents_payload(path, documents[doc_id]))
+        )
+
+    async with AsyncGitDb(REPO, token="t", indexes={"users": ["n"]}) as db:
+        matches = await db.collection("users").find_range("n", gte=0, limit=1)
+
+    assert [document["_id"] for document in matches] == ["n1"]
+    assert len(respx.calls) == SCAN_CHUNK + 2
+
+
+@respx.mock
 async def test_find_range_revalidates_cached_candidate_documents() -> None:
     db = AsyncGitDb(REPO, token="t", indexes={"users": ["age"]})
     path = "data/users/ada.json"
