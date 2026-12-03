@@ -1096,8 +1096,14 @@ class AsyncCollection:
             entries.append(TreeEntry(path, cached.sha if cached is not None else None))
         return entries
 
-    async def _documents_for(self, ids: Sequence[str]) -> builtins.list[Document]:
-        entries = self._entries_for(ids)
+    async def _documents_for(
+        self, ids: Sequence[str], *, revalidate: bool = False
+    ) -> builtins.list[Document]:
+        entries = (
+            [TreeEntry(self.document_path(doc_id), None) for doc_id in ids]
+            if revalidate
+            else self._entries_for(ids)
+        )
         found = await self.db._read_many(entries)
         return [found[entry.path] for entry in entries if entry.path in found]
 
@@ -1161,7 +1167,7 @@ class AsyncCollection:
         ids = lookup_index(index, value)
         if limit is not None:
             ids = ids[:limit]
-        return await self._documents_for(ids)
+        return await self._documents_for(ids, revalidate=True)
 
     async def find_range(
         self,

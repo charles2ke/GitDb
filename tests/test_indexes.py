@@ -273,6 +273,47 @@ def test_find_by_uses_the_index() -> None:
 
 
 @responses.activate
+def test_find_by_revalidates_cached_index_candidates() -> None:
+    db = GitDb(REPO, token="t", indexes={"users": ["age"]})
+    path = "data/users/ada.json"
+    index_path = "data/_index/users/age.json"
+    for age in (20, 30):
+        index = build_index("users", "age", {"ada": {"age": age}})
+        responses.add(
+            responses.GET, contents_url(index_path), json=contents_payload(index_path, index)
+        )
+    responses.add(
+        responses.GET,
+        contents_url(path),
+        json=contents_payload(path, {"_id": "ada", "age": 20}, sha="old"),
+        headers={"ETag": '"old"'},
+    )
+    responses.add(
+        responses.GET,
+        contents_url(path),
+        json=contents_payload(path, {"_id": "ada", "age": 30}, sha="new"),
+        headers={"ETag": '"new"'},
+    )
+    responses.add(responses.GET, contents_url(path), status=304)
+    responses.add(responses.GET, contents_url(path), status=404)
+
+    users = db.collection("users")
+    assert users.find_by("age", 20) == [{"_id": "ada", "age": 20}]
+    assert users.find_by("age", 30) == [{"_id": "ada", "age": 30}]
+    assert users.find_by("age", 30) == [{"_id": "ada", "age": 30}]
+    assert users.find_by("age", 30) == []
+    document_reads = [
+        call for call in responses.calls if call.request.url.startswith(contents_url(path))
+    ]
+    assert [call.request.headers.get("If-None-Match") for call in document_reads] == [
+        None,
+        '"old"',
+        '"new"',
+        '"new"',
+    ]
+
+
+@responses.activate
 def test_find_by_on_a_missing_index_returns_nothing() -> None:
     db = indexed_db()
     responses.add(

@@ -1260,10 +1260,16 @@ class Collection:
             entries.append(TreeEntry(path, cached.sha if cached is not None else None))
         return entries
 
-    def _documents_for(self, ids: Sequence[str]) -> builtins.list[Document]:
+    def _documents_for(
+        self, ids: Sequence[str], *, revalidate: bool = False
+    ) -> builtins.list[Document]:
         if not ids:
             return []
-        entries = self._entries_for(ids)
+        entries = (
+            [TreeEntry(self.document_path(doc_id), None) for doc_id in ids]
+            if revalidate
+            else self._entries_for(ids)
+        )
         fetched = self.db._read_many(entries)
         return [fetched[entry.path] for entry in entries if entry.path in fetched]
 
@@ -1335,7 +1341,7 @@ class Collection:
         ids = lookup_index(index, value)
         if limit is not None:
             ids = ids[:limit]
-        return self._documents_for(ids)
+        return self._documents_for(ids, revalidate=True)
 
     def find_range(
         self,
