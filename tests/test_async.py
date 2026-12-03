@@ -499,6 +499,55 @@ async def test_find_by_uses_the_index() -> None:
 
 
 @respx.mock
+async def test_find_by_revalidates_cached_index_candidates() -> None:
+    db = AsyncGitDb(REPO, token="t", indexes={"users": ["age"]})
+    index_path = "data/_index/users/age.json"
+    indexes = [
+        {
+            "_index": "age",
+            "collection": "users",
+            "values": {str(age): ["ada"]},
+            "ids": {"ada": [str(age)]},
+        }
+        for age in (20, 30)
+    ]
+    respx.get(f"{CONTENTS}/{index_path}").mock(
+        side_effect=[
+            json_response(contents_payload(index_path, indexes[0])),
+            json_response(contents_payload(index_path, indexes[1])),
+            json_response(contents_payload(index_path, indexes[1])),
+            json_response(contents_payload(index_path, indexes[1])),
+        ]
+    )
+    document = respx.get(f"{CONTENTS}/{ADA}").mock(
+        side_effect=[
+            json_response(
+                contents_payload(ADA, {"_id": "ada", "age": 20}, sha="old"),
+                headers={"ETag": '"old"'},
+            ),
+            json_response(
+                contents_payload(ADA, {"_id": "ada", "age": 30}, sha="new"),
+                headers={"ETag": '"new"'},
+            ),
+            httpx.Response(304),
+            httpx.Response(404),
+        ]
+    )
+
+    users = db.collection("users")
+    assert await users.find_by("age", 20) == [{"_id": "ada", "age": 20}]
+    assert await users.find_by("age", 30) == [{"_id": "ada", "age": 30}]
+    assert await users.find_by("age", 30) == [{"_id": "ada", "age": 30}]
+    assert await users.find_by("age", 30) == []
+    assert [call.request.headers.get("If-None-Match") for call in document.calls] == [
+        None,
+        '"old"',
+        '"new"',
+        '"new"',
+    ]
+
+
+@respx.mock
 async def test_reindex_rebuilds_the_index() -> None:
     db = AsyncGitDb(REPO, token="t", indexes={"users": ["email"]})
     register_documents(respx, {"ada": {"_id": "ada", "email": "a@x"}})
