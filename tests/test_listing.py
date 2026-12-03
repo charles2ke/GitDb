@@ -1,6 +1,6 @@
 from __future__ import annotations
 
-from typing import Any, Dict, List
+from typing import Any
 
 import responses
 
@@ -21,7 +21,7 @@ SCOPED_URL = tree_url("main:data/users")
 FULL_TREE_URL = tree_url("main")
 
 
-def _entries(paths: List[str], truncated: bool = False) -> Dict[str, Any]:
+def _entries(paths: list[str], truncated: bool = False) -> dict[str, Any]:
     return tree_payload(paths, truncated)
 
 

@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import asyncio
 from collections.abc import Mapping
-from typing import Any, Dict, Optional
+from typing import Any
 
 from .errors import AuthError, GitDbError, RateLimitError
 from .http import (
@@ -43,17 +43,17 @@ class AsyncGitHubClient:
 
     def __init__(
         self,
-        token: Optional[str] = None,
+        token: str | None = None,
         *,
         api_url: str = DEFAULT_API_URL,
-        client: Optional[Any] = None,
+        client: Any | None = None,
         max_retries: int = 3,
         backoff_factor: float = 0.5,
         max_backoff: float = 60.0,
         timeout: float = 30.0,
-        auth: Optional[Any] = None,
+        auth: Any | None = None,
         pace_requests: bool = True,
-        graphql_url: Optional[str] = None,
+        graphql_url: str | None = None,
     ) -> None:
         httpx = require_httpx()
         self.api_url = api_url.rstrip("/")
@@ -71,10 +71,10 @@ class AsyncGitHubClient:
             self.client.auth = auth
 
     # ------------------------------------------------------------------ utils
-    def _headers(self, extra: Optional[Mapping[str, str]] = None) -> Dict[str, str]:
+    def _headers(self, extra: Mapping[str, str] | None = None) -> dict[str, str]:
         return default_headers(self.token, extra)
 
-    def _sleep_for(self, attempt: int, headers: Optional[Mapping[str, str]] = None) -> float:
+    def _sleep_for(self, attempt: int, headers: Mapping[str, str] | None = None) -> float:
         return backoff_seconds(
             attempt,
             headers,
@@ -92,7 +92,7 @@ class AsyncGitHubClient:
 
     # ------------------------------------------------------------- rate limit
     @property
-    def rate_limit_state(self) -> Optional[RateLimit]:
+    def rate_limit_state(self) -> RateLimit | None:
         return self.limiter.state
 
     async def rate_limit(self, resource: str = "core") -> RateLimit:
@@ -110,15 +110,15 @@ class AsyncGitHubClient:
         method: str,
         path: str,
         *,
-        params: Optional[Mapping[str, Any]] = None,
-        json: Optional[Any] = None,
-        headers: Optional[Mapping[str, str]] = None,
+        params: Mapping[str, Any] | None = None,
+        json: Any | None = None,
+        headers: Mapping[str, str] | None = None,
         allow_404: bool = False,
     ) -> Any:
         """Send a request and translate GitHub errors into GitDb exceptions."""
         httpx = require_httpx()
         url = path if path.startswith("http") else f"{self.api_url}/{path.lstrip('/')}"
-        last_error: Optional[GitDbError] = None
+        last_error: GitDbError | None = None
         for attempt in range(self.max_retries + 1):
             await self._pace()
             try:
@@ -177,7 +177,7 @@ class AsyncGitHubClient:
         response = await self.request("GET", path, **kwargs)
         return response.json()
 
-    async def graphql(self, query: str, variables: Optional[Mapping[str, Any]] = None) -> Any:
+    async def graphql(self, query: str, variables: Mapping[str, Any] | None = None) -> Any:
         """Run a GraphQL query and return its ``data`` payload."""
         if not self.token and self.auth is None:
             raise AuthError("the GraphQL API requires authentication")

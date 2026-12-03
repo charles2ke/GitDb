@@ -2,7 +2,7 @@ from __future__ import annotations
 
 import json
 import time
-from typing import Any, Dict, List
+from typing import Any
 
 import pytest
 import responses
@@ -22,7 +22,7 @@ from tests.conftest import API, REPO, contents_payload, contents_url, register_c
 ADA = "data/users/ada.json"
 
 
-def existing(document: Dict[str, Any], sha: str = "sha1") -> None:
+def existing(document: dict[str, Any], sha: str = "sha1") -> None:
     responses.add(
         responses.GET, contents_url(ADA), json=contents_payload(ADA, document, sha), status=200
     )
@@ -112,7 +112,7 @@ def test_rate_limit_error_exposes_remaining_and_reset() -> None:
 
 @responses.activate
 def test_the_client_paces_itself_between_requests(monkeypatch: pytest.MonkeyPatch) -> None:
-    slept: List[float] = []
+    slept: list[float] = []
     monkeypatch.setattr("gitdb.http.time.sleep", lambda seconds: slept.append(seconds))
     db = GitDb(REPO, token="t", pace_requests=True)
     headers = {
@@ -141,7 +141,7 @@ def test_the_client_paces_itself_between_requests(monkeypatch: pytest.MonkeyPatc
 
 @responses.activate
 def test_pacing_can_be_switched_off(monkeypatch: pytest.MonkeyPatch) -> None:
-    slept: List[float] = []
+    slept: list[float] = []
     monkeypatch.setattr("gitdb.http.time.sleep", lambda seconds: slept.append(seconds))
     db = GitDb(REPO, token="t", pace_requests=False)
     headers = {"X-RateLimit-Remaining": "1", "X-RateLimit-Reset": str(int(time.time()) + 120)}
@@ -160,7 +160,7 @@ def test_pacing_can_be_switched_off(monkeypatch: pytest.MonkeyPatch) -> None:
 
 # ------------------------------------------------------------------------ auth
 def test_installation_token_auth_refreshes_expired_tokens() -> None:
-    minted: List[str] = []
+    minted: list[str] = []
 
     def factory() -> Any:
         minted.append("call")
@@ -177,7 +177,7 @@ def test_installation_token_auth_sets_the_header() -> None:
     auth = InstallationTokenAuth(lambda: "abc")
 
     class Request:
-        headers: Dict[str, str] = {}
+        headers: dict[str, str] = {}
 
     request = Request()
     auth(request)
