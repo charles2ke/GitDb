@@ -8,6 +8,7 @@ import pytest
 import responses
 
 from gitdb import GitDb, ValidationError
+from gitdb.client import SCAN_CHUNK
 from gitdb.derived import (
     RangeLookup,
     apply_index,
@@ -348,6 +349,33 @@ def test_find_range_reads_only_the_documents_the_index_nominates() -> None:
     assert [doc["_id"] for doc in matches] == ["bob", "cy", "ada"]
     # The index plus the four documents filed under keys in range: no listing.
     assert len(responses.calls) == 5
+
+
+@responses.activate
+def test_find_range_bounds_reads_before_rechecking_the_cutoff() -> None:
+    documents = {
+        "wide": {"_id": "wide", "n": ["0", 1_000_000]},
+        **{f"n{value}": {"_id": f"n{value}", "n": value} for value in range(1, 2 * SCAN_CHUNK + 1)},
+    }
+    index_path = "data/_index/users/n.json"
+    responses.add(
+        responses.GET,
+        contents_url(index_path),
+        json=contents_payload(index_path, build_index("users", "n", documents)),
+    )
+    for doc_id in ["wide", *(f"n{value}" for value in range(1, SCAN_CHUNK + 1))]:
+        path = f"data/users/{doc_id}.json"
+        responses.add(
+            responses.GET,
+            contents_url(path),
+            json=contents_payload(path, documents[doc_id]),
+        )
+
+    with GitDb(REPO, token="t", indexes={"users": ["n"]}) as db:
+        matches = db.collection("users").find_range("n", gte=0, limit=1)
+
+    assert [document["_id"] for document in matches] == ["n1"]
+    assert len(responses.calls) == SCAN_CHUNK + 2
 
 
 @responses.activate
