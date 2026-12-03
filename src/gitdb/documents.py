@@ -5,8 +5,8 @@ from __future__ import annotations
 import base64
 import json
 from collections.abc import Mapping
-from datetime import datetime, timezone
-from typing import Any, Dict, Optional, Union
+from datetime import UTC, datetime
+from typing import Any
 
 from .errors import ValidationError
 
@@ -21,7 +21,7 @@ __all__ = [
     "BLOB_MODE",
 ]
 
-Document = Dict[str, Any]
+Document = dict[str, Any]
 
 #: Git file mode used for every document blob.
 BLOB_MODE = "100644"
@@ -29,7 +29,7 @@ BLOB_MODE = "100644"
 
 def utcnow() -> str:
     """Return the current time as an RFC 3339 UTC timestamp."""
-    return datetime.now(timezone.utc).isoformat(timespec="seconds").replace("+00:00", "Z")
+    return datetime.now(UTC).isoformat(timespec="seconds").replace("+00:00", "Z")
 
 
 def dump_document(document: Mapping[str, Any]) -> bytes:
@@ -43,7 +43,7 @@ def encode_document(document: Mapping[str, Any]) -> str:
     return base64.b64encode(dump_document(document)).decode("ascii")
 
 
-def loads_document(raw: Union[str, bytes], path: Optional[str] = None) -> Document:
+def loads_document(raw: str | bytes, path: str | None = None) -> Document:
     """Parse stored JSON, rejecting anything that is not an object."""
     text = raw.decode("utf-8") if isinstance(raw, bytes) else raw
     try:
@@ -57,7 +57,7 @@ def loads_document(raw: Union[str, bytes], path: Optional[str] = None) -> Docume
     return data
 
 
-def decode_document(content: str, path: Optional[str] = None) -> Document:
+def decode_document(content: str, path: str | None = None) -> Document:
     """Decode a base64 ``content`` field returned by the GitHub API."""
     return loads_document(base64.b64decode(content), path)
 
@@ -65,7 +65,7 @@ def decode_document(content: str, path: Optional[str] = None) -> Document:
 def with_metadata(
     doc_id: str,
     document: Mapping[str, Any],
-    existing: Optional[Mapping[str, Any]] = None,
+    existing: Mapping[str, Any] | None = None,
 ) -> Document:
     """Stamp ``_id``, ``_created_at``, ``_updated_at`` and ``_rev`` onto a document."""
     if not isinstance(document, Mapping):

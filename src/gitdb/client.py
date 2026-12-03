@@ -2,22 +2,16 @@
 
 from __future__ import annotations
 
+import builtins
 import time
 from bisect import bisect_right
-from collections.abc import Iterable, Iterator, Mapping, Sequence
+from collections.abc import Callable, Iterable, Iterator, Mapping, Sequence
 from concurrent.futures import ThreadPoolExecutor
 from types import TracebackType
 from typing import (
     Any,
-    Callable,
-    Dict,
-    List,
     NamedTuple,
-    Optional,
-    Tuple,
-    Type,
     TypeVar,
-    Union,
 )
 from urllib.parse import quote
 
@@ -27,6 +21,7 @@ from .batch import Batch, Transaction, Writer
 from .cache import Cache, CacheEntry, MemoryCache, NullCache
 from .derived import (
     CollectionConfig,
+    RangeLookup,
     apply_index,
     apply_manifest,
     build_index,
@@ -73,26 +68,26 @@ class TreeEntry(NamedTuple):
     """A document blob discovered while listing a collection."""
 
     path: str
-    sha: Optional[str]
+    sha: str | None
 
 
 class CommitResult(NamedTuple):
     """The outcome of a Git Data commit."""
 
     sha: str
-    blobs: Dict[str, str]
+    blobs: dict[str, str]
 
 
 class Page(NamedTuple):
     """One page of documents plus the cursor for the next page."""
 
-    documents: List[Document]
-    cursor: Optional[str]
+    documents: list[Document]
+    cursor: str | None
 
 
 def _as_config_map(
-    value: Optional[Union[Mapping[str, Sequence[str]], Iterable[str]]],
-) -> Dict[str, Tuple[str, ...]]:
+    value: Mapping[str, Sequence[str]] | Iterable[str] | None,
+) -> dict[str, tuple[str, ...]]:
     if value is None:
         return {}
     if isinstance(value, Mapping):
@@ -148,14 +143,14 @@ class GitDb:
     def __init__(
         self,
         repo: str,
-        token: Optional[str] = None,
+        token: str | None = None,
         *,
         branch: str = "main",
         root: str = "data",
         api_url: str = DEFAULT_API_URL,
         raw_url: str = DEFAULT_RAW_URL,
-        session: Optional[requests.Session] = None,
-        auth: Optional[Any] = None,
+        session: requests.Session | None = None,
+        auth: Any | None = None,
         max_retries: int = 3,
         backoff_factor: float = 0.5,
         timeout: float = 30.0,
@@ -163,18 +158,18 @@ class GitDb:
         shard_width: int = 2,
         conflict_retries: int = 2,
         batch_retries: int = 2,
-        cache: Union[bool, Cache] = True,
+        cache: bool | Cache = True,
         read_only: bool = False,
-        committer: Optional[Mapping[str, str]] = None,
-        author: Optional[Mapping[str, str]] = None,
+        committer: Mapping[str, str] | None = None,
+        author: Mapping[str, str] | None = None,
         concurrency: int = 1,
-        indexes: Optional[Mapping[str, Sequence[str]]] = None,
-        manifests: Optional[Union[Mapping[str, Sequence[str]], Iterable[str]]] = None,
+        indexes: Mapping[str, Sequence[str]] | None = None,
+        manifests: Mapping[str, Sequence[str]] | Iterable[str] | None = None,
         use_graphql: bool = False,
         graphql_batch_size: int = GRAPHQL_BATCH_SIZE,
         contents_max_bytes: int = CONTENTS_MAX_BYTES,
         pace_requests: bool = True,
-        ref: Optional[str] = None,
+        ref: str | None = None,
         pin_ref: bool = True,
     ) -> None:
         if not isinstance(repo, str) or repo.count("/") != 1 or not all(repo.split("/")):
@@ -212,9 +207,9 @@ class GitDb:
             pace_requests=pace_requests,
         )
         self.cache: Cache = _make_cache(cache)
-        self._collections: Dict[str, Collection] = {}
-        self._executor: Optional[ThreadPoolExecutor] = None
-        self._resolved_ref: Optional[str] = ref
+        self._collections: dict[str, Collection] = {}
+        self._executor: ThreadPoolExecutor | None = None
+        self._resolved_ref: str | None = ref
         self._owns_client = True
 
     # ------------------------------------------------------------------ paths
@@ -237,7 +232,7 @@ class GitDb:
             self._collections[name] = Collection(self, name)
         return self._collections[name]
 
-    def collections(self) -> List[str]:
+    def collections(self) -> list[str]:
         """Return the sorted collection names stored under :attr:`root`.
 
         Costs one request. Directories starting with ``_`` (the derived
@@ -276,7 +271,7 @@ class GitDb:
         return self.paths.manifest_path(collection)
 
     @staticmethod
-    def id_from_path(path: str) -> Optional[str]:
+    def id_from_path(path: str) -> str | None:
         return PathResolver.id_from_path(path)
 
     def config(self, collection: str) -> CollectionConfig:
@@ -297,9 +292,9 @@ class GitDb:
     def _view(
         self,
         *,
-        branch: Optional[str] = None,
-        ref: Optional[str] = None,
-        read_only: Optional[bool] = None,
+        branch: str | None = None,
+        ref: str | None = None,
+        read_only: bool | None = None,
     ) -> GitDb:
         """Return a lightweight clone sharing the HTTP client but not the cache."""
         clone = object.__new__(GitDb)
@@ -364,7 +359,7 @@ class GitDb:
         return self.client.rate_limit(resource)
 
     # ------------------------------------------------------------------ cache
-    def invalidate(self, path: Optional[str] = None) -> None:
+    def invalidate(self, path: str | None = None) -> None:
         """Drop cached shas/ETags, either for one path or for everything."""
         if path is None:
             self.cache.clear()
@@ -372,7 +367,7 @@ class GitDb:
             self.cache.delete(path)
 
     @property
-    def _sha_cache(self) -> Dict[str, str]:
+    def _sha_cache(self) -> dict[str, str]:
         """The cached blob shas (introspection helper)."""
         return {
             path: entry.sha
@@ -384,25 +379,25 @@ class GitDb:
         self,
         path: str,
         *,
-        sha: Optional[str] = None,
-        etag: Optional[str] = None,
-        document: Optional[Mapping[str, Any]] = None,
+        sha: str | None = None,
+        etag: str | None = None,
+        document: Mapping[str, Any] | None = None,
     ) -> None:
         self.cache.set(
             path, CacheEntry(sha=sha, etag=etag, document=dict(document) if document else None)
         )
 
     # ------------------------------------------------------------------ reads
-    def _read(self, path: str, *, fresh: bool = False) -> Tuple[Optional[Document], Optional[str]]:
+    def _read(self, path: str, *, fresh: bool = False) -> tuple[Document | None, str | None]:
         """Return ``(document, sha)`` or ``(None, None)`` when absent."""
         if self.read_only and not fresh:
             return self._read_raw(path)
         return self._read_contents(path)
 
-    def _read_raw(self, path: str) -> Tuple[Optional[Document], Optional[str]]:
+    def _read_raw(self, path: str) -> tuple[Document | None, str | None]:
         entry = self.cache.get(path)
         url = f"{self.raw_url}/{self.repo}/{self._raw_ref()}/{path}"
-        headers: Dict[str, str] = {}
+        headers: dict[str, str] = {}
         if entry is not None and entry.etag and entry.document is not None:
             headers["If-None-Match"] = entry.etag
         response = self.client.request("GET", url, headers=headers or None, allow_404=True)
@@ -415,9 +410,9 @@ class GitDb:
         self._store(path, etag=response.headers.get("ETag"), document=document)
         return document, None
 
-    def _read_contents(self, path: str) -> Tuple[Optional[Document], Optional[str]]:
+    def _read_contents(self, path: str) -> tuple[Document | None, str | None]:
         entry = self.cache.get(path)
-        headers: Dict[str, str] = {}
+        headers: dict[str, str] = {}
         if entry is not None and entry.etag and entry.document is not None:
             headers["If-None-Match"] = entry.etag
         response = self.client.request(
@@ -451,7 +446,7 @@ class GitDb:
             return self._read_blob(sha, path)
         raise ValidationError(f"stored document at {path} has no readable content")
 
-    def _read_blob(self, sha: str, path: Optional[str] = None) -> Document:
+    def _read_blob(self, sha: str, path: str | None = None) -> Document:
         """Fetch one blob by sha using the raw media type (no size limit)."""
         response = self.client.request(
             "GET",
@@ -468,7 +463,7 @@ class GitDb:
             return decode_document(document["content"], path)
         return document
 
-    def _sha(self, path: str, *, refresh: bool = False) -> Optional[str]:
+    def _sha(self, path: str, *, refresh: bool = False) -> str | None:
         if not refresh:
             entry = self.cache.get(path)
             if entry is not None and entry.sha is not None:
@@ -476,10 +471,10 @@ class GitDb:
         _, sha = self._read_contents(path)
         return sha
 
-    def _read_many(self, entries: Sequence[TreeEntry]) -> Dict[str, Document]:
+    def _read_many(self, entries: Sequence[TreeEntry]) -> dict[str, Document]:
         """Fetch many documents, reusing cached bodies and batching where possible."""
-        results: Dict[str, Document] = {}
-        pending: List[TreeEntry] = []
+        results: dict[str, Document] = {}
+        pending: list[TreeEntry] = []
         for entry in entries:
             cached = self.cache.get(entry.path)
             if (
@@ -502,7 +497,7 @@ class GitDb:
                 results[path] = document
         return results
 
-    def _fetch_one(self, entry: TreeEntry) -> Tuple[str, Optional[Document]]:
+    def _fetch_one(self, entry: TreeEntry) -> tuple[str, Document | None]:
         if entry.sha and not self.read_only:
             blob = self._read_blob(entry.sha, entry.path)
             self._store(entry.path, sha=entry.sha, document=blob)
@@ -510,7 +505,7 @@ class GitDb:
         document, _ = self._read(entry.path)
         return entry.path, document
 
-    def _map(self, function: Callable[[T], R], items: Sequence[T]) -> List[R]:
+    def _map(self, function: Callable[[T], R], items: Sequence[T]) -> list[R]:
         if self.concurrency > 1 and len(items) > 1:
             return list(self._pool().map(function, items))
         return [function(item) for item in items]
@@ -520,10 +515,10 @@ class GitDb:
             self._executor = ThreadPoolExecutor(max_workers=self.concurrency)
         return self._executor
 
-    def _graphql_documents(self, paths: Sequence[str]) -> Dict[str, Document]:
+    def _graphql_documents(self, paths: Sequence[str]) -> dict[str, Document]:
         """Fetch many documents with a handful of GraphQL round trips."""
         owner, name = self.repo.split("/")
-        found: Dict[str, Document] = {}
+        found: dict[str, Document] = {}
         for start in range(0, len(paths), self.graphql_batch_size):
             chunk = list(paths[start : start + self.graphql_batch_size])
             aliases = {f"d{index}": path for index, path in enumerate(chunk)}
@@ -556,8 +551,8 @@ class GitDb:
         if self.read_only:
             raise AuthError("this GitDb instance is read-only")
 
-    def _commit_fields(self, message: str) -> Dict[str, Any]:
-        body: Dict[str, Any] = {"message": message, "branch": self.branch}
+    def _commit_fields(self, message: str) -> dict[str, Any]:
+        body: dict[str, Any] = {"message": message, "branch": self.branch}
         if self.committer:
             body["committer"] = self.committer
         if self.author:
@@ -569,7 +564,7 @@ class GitDb:
         path: str,
         document: Mapping[str, Any],
         *,
-        sha: Optional[str],
+        sha: str | None,
         message: str,
     ) -> str:
         """Write one document and return its new blob sha."""
@@ -609,8 +604,8 @@ class GitDb:
         deletes: Sequence[str] = (),
         *,
         message: str,
-        verify: Optional[Callable[[], None]] = None,
-        retries: Optional[int] = None,
+        verify: Callable[[], None] | None = None,
+        retries: int | None = None,
     ) -> CommitResult:
         """Write ``puts``/``deletes`` as a single commit (blobs → tree → commit → ref).
 
@@ -625,7 +620,7 @@ class GitDb:
             verify()
         # Blobs are content addressed, so they survive a rebuild and are uploaded once.
         blobs = {path: self._create_blob(document) for path, document in puts.items()}
-        entries: List[Dict[str, Any]] = [
+        entries: list[dict[str, Any]] = [
             {"path": path, "mode": BLOB_MODE, "type": "blob", "sha": blobs[path]} for path in puts
         ]
         entries.extend(
@@ -633,7 +628,7 @@ class GitDb:
         )
 
         attempts = (self.batch_retries if retries is None else max(0, int(retries))) + 1
-        last_error: Optional[ConflictError] = None
+        last_error: ConflictError | None = None
         for attempt in range(attempts):
             if verify is not None and attempt:
                 # Re-check against the head this attempt is about to build on.
@@ -647,7 +642,7 @@ class GitDb:
                 f"/repos/{self.repo}/git/trees",
                 json={"base_tree": base_tree, "tree": entries},
             ).json()
-            commit_body: Dict[str, Any] = {
+            commit_body: dict[str, Any] = {
                 "message": message,
                 "tree": tree["sha"],
                 "parents": [base_commit],
@@ -686,11 +681,11 @@ class GitDb:
     def _derived_documents(
         self,
         collection: str,
-        changes: Mapping[str, Optional[Mapping[str, Any]]],
-    ) -> Dict[str, Document]:
+        changes: Mapping[str, Mapping[str, Any] | None],
+    ) -> dict[str, Document]:
         """Return the index/manifest blobs that must accompany ``changes``."""
         config = self.config(collection)
-        updates: Dict[str, Document] = {}
+        updates: dict[str, Document] = {}
         for field in config.indexes:
             path = self.index_path(collection, field)
             current, _ = self._read(path)
@@ -708,7 +703,7 @@ class GitDb:
             )
         return updates
 
-    def reindex(self, collection: str, *, message: Optional[str] = None) -> Optional[str]:
+    def reindex(self, collection: str, *, message: str | None = None) -> str | None:
         """Rebuild every index and manifest of ``collection`` in one commit."""
         self._assert_writable()
         config = self.config(collection)
@@ -719,7 +714,7 @@ class GitDb:
             for document in self.collection(collection).all()
             if document.get("_id")
         }
-        updates: Dict[str, Document] = {}
+        updates: dict[str, Document] = {}
         for field in config.indexes:
             updates[self.index_path(collection, field)] = build_index(collection, field, documents)
         if config.manifest:
@@ -730,14 +725,14 @@ class GitDb:
         return result.sha
 
     # ------------------------------------------------------------------ trees
-    def _tree(self, expression: str, *, recursive: bool = True) -> Dict[str, Any]:
+    def _tree(self, expression: str, *, recursive: bool = True) -> dict[str, Any]:
         payload = self.client.get_json(
             f"/repos/{self.repo}/git/trees/{quote(expression, safe='')}",
             params={"recursive": "1"} if recursive else None,
         )
         return payload if isinstance(payload, dict) else {}
 
-    def _list_entries(self, prefix: str) -> List[TreeEntry]:
+    def _list_entries(self, prefix: str) -> list[TreeEntry]:
         """Return every ``*.json`` blob below ``prefix``, with its sha."""
         entries = self._scoped_entries(prefix)
         if entries is None:
@@ -749,7 +744,7 @@ class GitDb:
                 self._store(entry.path, sha=entry.sha)
         return sorted(entries, key=lambda entry: entry.path)
 
-    def _scoped_entries(self, prefix: str) -> Optional[List[TreeEntry]]:
+    def _scoped_entries(self, prefix: str) -> list[TreeEntry] | None:
         """List the collection subtree only — far smaller than the whole repo tree.
 
         Returns ``None`` when the subtree could not be read (a missing path and
@@ -768,7 +763,7 @@ class GitDb:
             if entry.get("type") == "blob" and str(entry.get("path", "")).endswith(".json")
         ]
 
-    def _descend(self, prefix: str) -> List[TreeEntry]:
+    def _descend(self, prefix: str) -> list[TreeEntry]:
         """Walk a truncated tree one shard at a time instead of listing everything."""
         try:
             payload = self._tree(f"{self.read_ref}:{prefix}", recursive=False)
@@ -776,7 +771,7 @@ class GitDb:
             return self._contents_entries(prefix)
         if payload.get("truncated"):
             return self._contents_entries(prefix)
-        found: List[TreeEntry] = []
+        found: list[TreeEntry] = []
         for entry in payload.get("tree", []):
             name = str(entry.get("path", ""))
             if entry.get("type") == "blob" and name.endswith(".json"):
@@ -788,7 +783,7 @@ class GitDb:
                 )
         return found
 
-    def _repository_entries(self, prefix: str) -> Optional[List[TreeEntry]]:
+    def _repository_entries(self, prefix: str) -> list[TreeEntry] | None:
         """Fall back to the whole-repository tree (older GitHub Enterprise)."""
         try:
             payload = self._tree(self.read_ref)
@@ -805,8 +800,8 @@ class GitDb:
             and str(entry["path"]).endswith(".json")
         ]
 
-    def _contents_entries(self, prefix: str) -> List[TreeEntry]:
-        found: List[TreeEntry] = []
+    def _contents_entries(self, prefix: str) -> list[TreeEntry]:
+        found: list[TreeEntry] = []
         pending = [prefix]
         while pending:
             current = pending.pop()
@@ -828,19 +823,19 @@ class GitDb:
                     found.append(TreeEntry(str(entry["path"]), entry.get("sha")))
         return found
 
-    def _list_paths(self, prefix: str) -> List[str]:
+    def _list_paths(self, prefix: str) -> list[str]:
         """Return every ``*.json`` path below ``prefix``."""
         return [entry.path for entry in self._list_entries(prefix)]
 
     # ---------------------------------------------------------------- history
-    def history(self, collection: str, doc_id: str, *, limit: int = 30) -> List[Dict[str, Any]]:
+    def history(self, collection: str, doc_id: str, *, limit: int = 30) -> list[dict[str, Any]]:
         """Return the commit history of a single document, newest first."""
         path = self.document_path(collection, doc_id)
         commits = self.client.get_json(
             f"/repos/{self.repo}/commits",
             params={"path": path, "sha": self.read_ref, "per_page": min(limit, 100)},
         )
-        history: List[Dict[str, Any]] = []
+        history: list[dict[str, Any]] = []
         for commit in commits[:limit]:
             info = commit.get("commit", {})
             history.append(
@@ -854,7 +849,7 @@ class GitDb:
             )
         return history
 
-    def _read_at(self, path: str, commit_sha: str) -> Optional[Document]:
+    def _read_at(self, path: str, commit_sha: str) -> Document | None:
         """Read a path as it was at ``commit_sha`` (bypasses the cache)."""
         response = self.client.request(
             "GET",
@@ -869,7 +864,7 @@ class GitDb:
             raise ValidationError(f"{path} is a directory, not a document")
         return self._document_from_contents(payload, path)
 
-    def revert(self, commit_sha: str, *, message: Optional[str] = None) -> Optional[str]:
+    def revert(self, commit_sha: str, *, message: str | None = None) -> str | None:
         """Undo ``commit_sha`` by committing its inverse (history is never rewritten)."""
         self._assert_writable()
         commit = self.client.get_json(f"/repos/{self.repo}/commits/{commit_sha}")
@@ -877,8 +872,8 @@ class GitDb:
         if not parents:
             raise ValidationError(f"commit {commit_sha} has no parent to revert to")
         parent = str(parents[0]["sha"])
-        puts: Dict[str, Document] = {}
-        deletes: List[str] = []
+        puts: dict[str, Document] = {}
+        deletes: list[str] = []
         for changed in commit.get("files") or []:
             path = str(changed.get("filename", ""))
             if not path.endswith(".json") or (self.root and not path.startswith(f"{self.root}/")):
@@ -914,7 +909,7 @@ class GitDb:
         self,
         message: str = "gitdb transaction",
         *,
-        branch: Optional[str] = None,
+        branch: str | None = None,
     ) -> Transaction:
         """Return a :class:`Transaction` staging several commits on a work branch."""
         self._assert_writable()
@@ -925,10 +920,10 @@ class GitDb:
         self,
         destination: Destination,
         *,
-        collections: Optional[Sequence[str]] = None,
-        columns: Optional[Mapping[str, Sequence[str]]] = None,
-        limit: Optional[int] = None,
-    ) -> Dict[str, List[str]]:
+        collections: Sequence[str] | None = None,
+        columns: Mapping[str, Sequence[str]] | None = None,
+        limit: int | None = None,
+    ) -> dict[str, list[str]]:
         """Write one worksheet per collection and return the columns per sheet.
 
         ``collections`` defaults to every collection under ``root``. Sheet names
@@ -938,7 +933,7 @@ class GitDb:
         if not names:
             raise ValidationError("no collections to export")
         sheets = []
-        used: Dict[str, List[str]] = {}
+        used: dict[str, list[str]] = {}
         for name in names:
             documents = list(self.collection(name).all(limit=limit))
             header, rows = document_rows(documents, (columns or {}).get(name))
@@ -962,7 +957,7 @@ class GitDb:
             )
         head = self.resolve_ref(refresh=True)
         tree_sha = self.client.get_json(f"/repos/{self.repo}/git/commits/{head}")["tree"]["sha"]
-        body: Dict[str, Any] = {"message": message, "tree": tree_sha, "parents": []}
+        body: dict[str, Any] = {"message": message, "tree": tree_sha, "parents": []}
         if self.author:
             body["author"] = self.author
         if self.committer:
@@ -989,9 +984,9 @@ class GitDb:
 
     def __exit__(
         self,
-        exc_type: Optional[Type[BaseException]],
-        exc: Optional[BaseException],
-        tb: Optional[TracebackType],
+        exc_type: type[BaseException] | None,
+        exc: BaseException | None,
+        tb: TracebackType | None,
     ) -> None:
         self.close()
 
@@ -999,7 +994,7 @@ class GitDb:
         return f"GitDb(repo={self.repo!r}, branch={self.branch!r}, root={self.root!r})"
 
 
-def _make_cache(cache: Union[bool, Cache]) -> Cache:
+def _make_cache(cache: bool | Cache) -> Cache:
     if cache is True:
         return MemoryCache()
     if cache is False:
@@ -1033,8 +1028,8 @@ class Collection:
         self,
         document: Mapping[str, Any],
         *,
-        id: Optional[str] = None,
-        message: Optional[str] = None,
+        id: str | None = None,
+        message: str | None = None,
     ) -> str:
         """Create a new document and return its id.
 
@@ -1050,7 +1045,7 @@ class Collection:
             self.db._write(path, payload, sha=None, message=commit_message)
         return doc_id
 
-    def get(self, doc_id: str, *, fresh: bool = False) -> Optional[Document]:
+    def get(self, doc_id: str, *, fresh: bool = False) -> Document | None:
         """Return the document, or ``None`` when it does not exist.
 
         ``fresh=True`` bypasses ``raw.githubusercontent.com`` in read-only mode
@@ -1067,8 +1062,8 @@ class Collection:
         doc_id: str,
         document: Mapping[str, Any],
         *,
-        message: Optional[str] = None,
-        expected_rev: Optional[int] = None,
+        message: str | None = None,
+        expected_rev: int | None = None,
     ) -> Document:
         """Overwrite a document wholesale (it must already exist)."""
         return self._modify(
@@ -1080,8 +1075,8 @@ class Collection:
         doc_id: str,
         patch: Mapping[str, Any],
         *,
-        message: Optional[str] = None,
-        expected_rev: Optional[int] = None,
+        message: str | None = None,
+        expected_rev: int | None = None,
     ) -> Document:
         """Shallow-merge ``patch`` into an existing document.
 
@@ -1095,7 +1090,7 @@ class Collection:
         doc_id: str,
         document: Mapping[str, Any],
         *,
-        message: Optional[str] = None,
+        message: str | None = None,
     ) -> Document:
         """Update the document when it exists, otherwise create it."""
         try:
@@ -1113,14 +1108,14 @@ class Collection:
         changes: Mapping[str, Any],
         *,
         merge: bool,
-        message: Optional[str],
-        expected_rev: Optional[int] = None,
+        message: str | None,
+        expected_rev: int | None = None,
     ) -> Document:
         validate_id(doc_id)
         path = self.document_path(doc_id)
         # A compare-and-set must not be retried: the caller asked for this exact revision.
         attempts = 1 if expected_rev is not None else self.db.conflict_retries + 1
-        last_error: Optional[ConflictError] = None
+        last_error: ConflictError | None = None
         for _ in range(attempts):
             existing, sha = self.db._read(path)
             if existing is None or sha is None:
@@ -1146,8 +1141,8 @@ class Collection:
         self,
         doc_id: str,
         *,
-        message: Optional[str] = None,
-        expected_rev: Optional[int] = None,
+        message: str | None = None,
+        expected_rev: int | None = None,
     ) -> None:
         """Delete a document, raising :class:`NotFoundError` when it is missing."""
         validate_id(doc_id)
@@ -1165,7 +1160,7 @@ class Collection:
             return
 
         attempts = self.db.conflict_retries + 1
-        last_error: Optional[ConflictError] = None
+        last_error: ConflictError | None = None
         for _ in range(attempts):
             sha = self.db._sha(path, refresh=last_error is not None)
             if sha is None:
@@ -1182,17 +1177,17 @@ class Collection:
     def _commit_document(
         self,
         doc_id: str,
-        document: Optional[Document],
+        document: Document | None,
         *,
         message: str,
-        expect_sha: Optional[str] = None,
+        expect_sha: str | None = None,
         expect_absent: bool = False,
     ) -> None:
         """Write a document and its derived index/manifest files in one commit."""
         path = self.document_path(doc_id)
-        changes: Dict[str, Optional[Mapping[str, Any]]] = {doc_id: document}
-        puts: Dict[str, Mapping[str, Any]] = dict(self.db._derived_documents(self.name, changes))
-        deletes: List[str] = []
+        changes: dict[str, Mapping[str, Any] | None] = {doc_id: document}
+        puts: dict[str, Mapping[str, Any]] = dict(self.db._derived_documents(self.name, changes))
+        deletes: list[str] = []
         if document is None:
             deletes.append(path)
         else:
@@ -1212,8 +1207,8 @@ class Collection:
         doc_id: str,
         commit_sha: str,
         *,
-        message: Optional[str] = None,
-    ) -> Optional[Document]:
+        message: str | None = None,
+    ) -> Document | None:
         """Restore the document as it was at ``commit_sha`` with a new commit.
 
         Returns the restored document, or ``None`` when the document did not
@@ -1235,7 +1230,7 @@ class Collection:
         return self.upsert(doc_id, payload, message=commit_message)
 
     # -------------------------------------------------------------- iteration
-    def list(self, limit: Optional[int] = None, *, after: Optional[str] = None) -> List[str]:
+    def list(self, limit: int | None = None, *, after: str | None = None) -> builtins.list[str]:
         """Return the sorted ids stored in this collection.
 
         ``after`` is a cursor: pass the last id of the previous page to continue
@@ -1246,7 +1241,7 @@ class Collection:
             ids = ids[bisect_right(ids, after) :]
         return ids[:limit] if limit is not None else ids
 
-    def _ids(self) -> List[str]:
+    def _ids(self) -> builtins.list[str]:
         if self.config.manifest:
             manifest, _ = self.db._read(self.db.manifest_path(self.name))
             if manifest is not None:
@@ -1257,8 +1252,8 @@ class Collection:
             if doc_id is not None
         )
 
-    def _entries_for(self, ids: Sequence[str]) -> List[TreeEntry]:
-        entries: List[TreeEntry] = []
+    def _entries_for(self, ids: Sequence[str]) -> builtins.list[TreeEntry]:
+        entries: list[TreeEntry] = []
         for doc_id in ids:
             path = self.document_path(doc_id)
             cached = self.db.cache.get(path)
@@ -1267,7 +1262,7 @@ class Collection:
 
     def _documents_for(
         self, ids: Sequence[str], *, revalidate: bool = False
-    ) -> List[Document]:
+    ) -> builtins.list[Document]:
         if not ids:
             return []
         entries = (
@@ -1280,9 +1275,9 @@ class Collection:
 
     def all(
         self,
-        limit: Optional[int] = None,
+        limit: int | None = None,
         *,
-        after: Optional[str] = None,
+        after: str | None = None,
     ) -> Iterator[Document]:
         """Yield every document in the collection, in id order.
 
@@ -1293,14 +1288,16 @@ class Collection:
         for start in range(0, len(ids), SCAN_CHUNK):
             yield from self._documents_for(ids[start : start + SCAN_CHUNK])
 
-    def page(self, limit: int = 100, *, after: Optional[str] = None) -> Page:
+    def page(self, limit: int = 100, *, after: str | None = None) -> Page:
         """Return one page of documents plus the cursor for the next page."""
         ids = self.list(limit=limit, after=after)
         documents = self._documents_for(ids)
         cursor = ids[-1] if len(ids) == limit else None
         return Page(documents, cursor)
 
-    def pages(self, size: int = 100, *, after: Optional[str] = None) -> Iterator[List[Document]]:
+    def pages(
+        self, size: int = 100, *, after: str | None = None
+    ) -> Iterator[builtins.list[Document]]:
         """Iterate the collection page by page, never listing it all at once."""
         cursor = after
         while True:
@@ -1315,11 +1312,11 @@ class Collection:
         self,
         predicate: Callable[[Document], bool],
         *,
-        limit: Optional[int] = None,
-        after: Optional[str] = None,
-    ) -> List[Document]:
+        limit: int | None = None,
+        after: str | None = None,
+    ) -> builtins.list[Document]:
         """Client-side filter over every document in the collection."""
-        matches: List[Document] = []
+        matches: list[Document] = []
         for document in self.all(after=after):
             if predicate(document):
                 matches.append(document)
@@ -1327,7 +1324,9 @@ class Collection:
                     break
         return matches
 
-    def find_by(self, field: str, value: Any, *, limit: Optional[int] = None) -> List[Document]:
+    def find_by(
+        self, field: str, value: Any, *, limit: int | None = None
+    ) -> builtins.list[Document]:
         """Look documents up by field value.
 
         When ``field`` is one of the collection's configured indexes this costs
@@ -1344,6 +1343,66 @@ class Collection:
             ids = ids[:limit]
         return self._documents_for(ids, revalidate=True)
 
+    def find_range(
+        self,
+        field: str,
+        *,
+        gt: Any = None,
+        gte: Any = None,
+        lt: Any = None,
+        lte: Any = None,
+        limit: int | None = None,
+    ) -> builtins.list[Document]:
+        """Return the documents whose ``field`` lies within the given bounds.
+
+        Bounds must be all numbers or all strings, and only values of that type
+        match (booleans are not numbers); a list field matches when any element
+        does. Results are ordered by value, then id.
+
+        When ``field`` is indexed this costs one request for the index plus the
+        reads of the documents filed under keys in range, stopping as soon as
+        ``limit`` results are settled. Otherwise every document is read.
+        """
+        return self._lookup(RangeLookup(field, gt=gt, gte=gte, lt=lt, lte=lte, limit=limit))
+
+    def find_prefix(
+        self, field: str, prefix: str, *, limit: int | None = None
+    ) -> builtins.list[Document]:
+        """Return the documents whose string ``field`` starts with ``prefix``.
+
+        Ordered and served like :meth:`find_range`.
+        """
+        return self._lookup(RangeLookup(field, prefix=prefix, limit=limit))
+
+    def _lookup(self, lookup: RangeLookup) -> builtins.list[Document]:
+        revalidate = lookup.field in self.config.indexes
+        if revalidate:
+            index, _ = self.db._read(self.db.index_path(self.name, lookup.field))
+            if index is None:
+                return []
+            lookup.use_index(index)
+        else:
+            lookup.use_ids(self.list())
+        while ids := lookup.next_ids(SCAN_CHUNK):
+            for start in range(0, len(ids), SCAN_CHUNK):
+                lookup.add(
+                    self._documents_by_id(ids[start : start + SCAN_CHUNK], revalidate=revalidate)
+                )
+        return lookup.results()
+
+    def _documents_by_id(
+        self, ids: Sequence[str], *, revalidate: bool = False
+    ) -> dict[str, Document]:
+        entries = self._entries_for(ids)
+        if revalidate:
+            entries = [TreeEntry(entry.path, None) for entry in entries]
+        fetched = self.db._read_many(entries)
+        return {
+            doc_id: fetched[entry.path]
+            for doc_id, entry in zip(ids, entries, strict=True)
+            if entry.path in fetched
+        }
+
     def count(self) -> int:
         if self.config.manifest:
             manifest, _ = self.db._read(self.db.manifest_path(self.name))
@@ -1351,10 +1410,10 @@ class Collection:
                 return len(manifest_ids(manifest))
         return len(self.list())
 
-    def history(self, doc_id: str, *, limit: int = 30) -> List[Dict[str, Any]]:
+    def history(self, doc_id: str, *, limit: int = 30) -> builtins.list[dict[str, Any]]:
         return self.db.history(self.name, doc_id, limit=limit)
 
-    def reindex(self, *, message: Optional[str] = None) -> Optional[str]:
+    def reindex(self, *, message: str | None = None) -> str | None:
         """Rebuild this collection's indexes and manifest from the documents."""
         return self.db.reindex(self.name, message=message)
 
@@ -1363,11 +1422,11 @@ class Collection:
         self,
         destination: Destination,
         *,
-        columns: Optional[Sequence[str]] = None,
-        limit: Optional[int] = None,
-        after: Optional[str] = None,
-        sheet_name: Optional[str] = None,
-    ) -> List[str]:
+        columns: Sequence[str] | None = None,
+        limit: int | None = None,
+        after: str | None = None,
+        sheet_name: str | None = None,
+    ) -> builtins.list[str]:
         """Write this collection to an ``.xlsx`` workbook and return its columns.
 
         ``destination`` is a path or a binary file object. Documents are read in
@@ -1388,7 +1447,7 @@ class Collection:
         *,
         id_field: str = "_id",
         chunk_size: int = 100,
-        message: Optional[str] = None,
+        message: str | None = None,
         dry_run: bool = False,
     ) -> int:
         """Import ``records`` from another database and return how many were written.
@@ -1403,7 +1462,7 @@ class Collection:
         if chunk_size < 1:
             raise ValidationError("chunk_size must be >= 1")
         imported = 0
-        chunk: List[Document] = []
+        chunk: list[Document] = []
         for document in from_records(records):
             chunk.append(document)
             if len(chunk) >= chunk_size:
@@ -1417,7 +1476,7 @@ class Collection:
         self,
         documents: Sequence[Document],
         id_field: str,
-        message: Optional[str],
+        message: str | None,
         dry_run: bool,
     ) -> int:
         ids = [record_id(document, id_field=id_field) for document in documents]
@@ -1428,7 +1487,7 @@ class Collection:
             return len(documents)
         commit_message = message or f"import {len(documents)} records into {self.name}"
         with self.db.batch(message=commit_message) as batch:
-            for doc_id, document in zip(ids, documents):
+            for doc_id, document in zip(ids, documents, strict=True):
                 payload = dict(document)
                 # Metadata is regenerated on write, so never carry it over.
                 for key in ("_id", "_rev", "_created_at", "_updated_at"):
@@ -1453,7 +1512,7 @@ def _check_rev(
     collection: str,
     doc_id: str,
     existing: Mapping[str, Any],
-    expected_rev: Optional[int],
+    expected_rev: int | None,
 ) -> None:
     if expected_rev is None:
         return

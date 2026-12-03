@@ -1,7 +1,7 @@
 # GitDb
 
 [![CI](https://github.com/charles2ke/GitDb/actions/workflows/ci.yml/badge.svg)](https://github.com/charles2ke/GitDb/actions/workflows/ci.yml)
-[![Python](https://img.shields.io/badge/python-3.9%2B-blue.svg)](https://www.python.org/downloads/)
+[![Python](https://img.shields.io/badge/python-3.11%2B-blue.svg)](https://www.python.org/downloads/)
 [![License](https://img.shields.io/badge/license-Apache--2.0-blue.svg)](LICENSE)
 
 Use a GitHub repository as a lightweight document database.
@@ -81,7 +81,7 @@ From a local clone (editable, with the development extras):
 pip install -e ".[dev]"
 ```
 
-Requires Python 3.9+ and `requests`; the async client additionally needs `httpx`.
+Requires Python 3.11+ and `requests`; the async client additionally needs `httpx`.
 
 Writes need a token with **Contents: Read and write** on the data repository
 (classic tokens: the `repo` scope); reads of a private repository need
@@ -305,6 +305,8 @@ Methods:
 | `all(limit=None, after=None)` | Documents, fetched in bulk and in parallel |
 | `find(predicate, limit=None)` | Client-side filter over `all()` |
 | `find_by(field, value, limit=None)` | Index-backed lookup (1–2 requests when indexed) |
+| `find_range(field, gt=None, gte=None, lt=None, lte=None, limit=None)` | Documents whose value lies in a range, ordered by value (index-backed when indexed) |
+| `find_prefix(field, prefix, limit=None)` | Documents whose string value starts with `prefix`, ordered by value (index-backed when indexed) |
 | `page(limit=100, after=None)` | One `Page(documents, cursor)`; `cursor is None` at the end |
 | `pages(size=100)` | Iterator over pages |
 | `count()` / `len(collection)` | Number of documents |
@@ -359,9 +361,10 @@ branch if the block raises.
 pip install "gitdb-py[async]"
 ```
 
-`AsyncGitDb`, `AsyncCollection` and `AsyncBatch` mirror the synchronous surface
-on top of `httpx.AsyncClient` — same options, same method names, same errors,
-with `await` in front and `async with` for the context managers:
+`AsyncGitDb`, `AsyncCollection`, `AsyncBatch`, `AsyncWriter` and
+`AsyncTransaction` mirror the synchronous surface on top of
+`httpx.AsyncClient` — same options, same method names, same errors, with
+`await` in front and `async with` for the context managers:
 
 ```python
 from gitdb import AsyncGitDb
@@ -374,10 +377,15 @@ async with AsyncGitDb(repo="owner/name", token=token, concurrency=8) as db:
         ...
     async with db.batch(message="seed") as b:
         b.put("users", "grace", {"name": "Grace"})
+    async with db.writer(max_operations=50) as w:
+        await w.put("users", "alan", {"name": "Alan"})
+    async with db.transaction(message="migrate") as tx:
+        await tx.collection("users").upsert("ada", {"name": "Ada"})
 ```
 
 `all()`, `find()` and `count()` fan out with `asyncio.gather`, bounded by
-`concurrency`. `Writer` and `Transaction` are synchronous-only for now.
+`concurrency`. An `AsyncWriter` can be shared between tasks: a write queued
+while a flush is in flight waits for it and lands in the next commit.
 
 ### Errors
 
@@ -436,15 +444,29 @@ branch-name behaviour, or `get(id, fresh=True)` to force a revalidated read.
 
 ```python
 db = GitDb(
-    repo="owner/name", token=token, indexes={"users": ["email"]}, manifests={"users": ["name"]}
+    repo="owner/name",
+    token=token,
+    indexes={"users": ["email", "age"]},
+    manifests={"users": ["name"]},
 )
-db.collection("users").find_by("email", "ada@example.com")
+users = db.collection("users")
+users.find_by("email", "ada@example.com")
+users.find_prefix("email", "ada@")  # strings starting with "ada@"
+users.find_range("age", gte=18, lt=65, limit=10)  # the 10 youngest with 18 <= age < 65
 ```
 
 Index files (`{root}/_index/{collection}/{field}.json`) map field values to ids
 and are written **in the same commit** as the document, so they never disagree
 with the data. Manifests (`{root}/_manifest/{collection}.json`) hold the id list
 plus projected fields, making `list()` and `count()` a single request.
+
+`find_range()` and `find_prefix()` use the same index files: they read the
+index, keep the keys in range and fetch only the documents filed under them,
+stopping early once a `limit` is met. Comparisons are typed — number bounds
+match numbers (not booleans), string bounds and prefixes match strings,
+compared by code point — and a list field matches when any element does.
+Results are ordered by value, then id. On an unindexed field they read every
+document, even with a `limit`.
 
 Both are opt-in per collection because they cause write amplification: every
 write to an indexed collection also rewrites the index. Use `reindex()` to
@@ -502,7 +524,8 @@ To keep request counts low:
   bodies straight from the Git blob shas returned by that listing. Raise
   `concurrency` to fan those reads out, or set `use_graphql=True` to collapse
   them into a handful of GraphQL requests.
-- Index a collection and use `find_by()` instead of scanning with `find()`.
+- Index a collection and use `find_by()`, `find_range()` or `find_prefix()`
+  instead of scanning with `find()`.
 - For higher quotas, authenticate as a GitHub App installation:
 
   ```python
@@ -591,8 +614,10 @@ mitigated but not removed:
   branches or repositories and merging.
 - **Queries run client-side.** GitDb is not a query engine: `find()` still
   evaluates a Python predicate over the documents. Secondary indexes make
-  equality lookups cheap (`find_by`) and manifests make listing cheap, but there
-  are no joins, aggregations or server-side sorting beyond id order.
+  equality, range and prefix lookups cheap (`find_by`, `find_range`,
+  `find_prefix`) and manifests make listing cheap, but there are no joins,
+  aggregations or sorting beyond id order (value order for range and prefix
+  lookups).
 
 ## Development
 

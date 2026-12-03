@@ -2,14 +2,17 @@
 
 from __future__ import annotations
 
+import asyncio
 import json
-from typing import Any, Dict, List, Mapping, Optional
+from collections.abc import Mapping
+from typing import Any
 
 import pytest
 
 from gitdb import AuthError, ConflictError, NotFoundError, ValidationError
 from gitdb.aio import AsyncGitDb
 from gitdb.client import SCAN_CHUNK
+from gitdb.derived import build_index
 from tests.conftest import API, RAW, REPO, contents_payload, decode, encode, tree_url
 
 httpx = pytest.importorskip("httpx")
@@ -25,9 +28,7 @@ def db() -> AsyncGitDb:
     return AsyncGitDb(REPO, token="t0ken", branch="main", root="data", max_retries=2)
 
 
-def json_response(
-    payload: Any, status: int = 200, headers: Optional[Mapping[str, str]] = None
-) -> Any:
+def json_response(payload: Any, status: int = 200, headers: Mapping[str, str] | None = None) -> Any:
     return httpx.Response(status, json=payload, headers=dict(headers) if headers else None)
 
 
@@ -51,7 +52,7 @@ def register_documents(mock: Any, documents: Mapping[str, Mapping[str, Any]]) ->
         )
 
 
-def register_commit_endpoints(mock: Any, blob_shas: Optional[List[str]] = None) -> None:
+def register_commit_endpoints(mock: Any, blob_shas: list[str] | None = None) -> None:
     shas = list(blob_shas or [])
     mock.post(f"{API}/repos/{REPO}/git/blobs").mock(
         side_effect=[json_response({"sha": sha}, 201) for sha in shas] or None
@@ -295,7 +296,7 @@ async def test_etag_revalidation_reuses_the_cached_body(db: AsyncGitDb) -> None:
 
 @respx.mock
 async def test_large_documents_are_read_through_the_blob_api(db: AsyncGitDb) -> None:
-    payload: Dict[str, Any] = contents_payload(ADA, {"_id": "ada"})
+    payload: dict[str, Any] = contents_payload(ADA, {"_id": "ada"})
     payload.update({"content": "", "encoding": "none", "sha": "bigblob"})
     respx.get(f"{CONTENTS}/{ADA}").mock(return_value=json_response(payload))
     respx.get(f"{API}/repos/{REPO}/git/blobs/bigblob").mock(
@@ -306,7 +307,7 @@ async def test_large_documents_are_read_through_the_blob_api(db: AsyncGitDb) -> 
 
 @respx.mock
 async def test_blob_reads_tolerate_a_json_envelope(db: AsyncGitDb) -> None:
-    payload: Dict[str, Any] = contents_payload(ADA, {"_id": "ada"})
+    payload: dict[str, Any] = contents_payload(ADA, {"_id": "ada"})
     payload.update({"content": "", "encoding": "none", "sha": "bigblob"})
     respx.get(f"{CONTENTS}/{ADA}").mock(return_value=json_response(payload))
     respx.get(f"{API}/repos/{REPO}/git/blobs/bigblob").mock(
@@ -459,6 +460,122 @@ async def test_batch_retries_when_the_branch_moved(db: AsyncGitDb) -> None:
 
 
 @respx.mock
+async def test_writer_flushes_every_n_operations(db: AsyncGitDb) -> None:
+    register_commit_endpoints(respx, ["blobA", "blobB", "blobC"])
+    respx.post(f"{API}/repos/{REPO}/git/commits").mock(
+        side_effect=[json_response({"sha": "commit1"}, 201), json_response({"sha": "commit2"}, 201)]
+    )
+    async with db.writer("bulk", max_operations=2) as writer:
+        assert await writer.put("users", "1", {"name": "Ada"}) == "1"
+        await writer.put("users", "2", {"name": "Grace"})
+        assert writer.pending == 0
+        await writer.put("users", "3", {"name": "Alan"})
+        assert writer.pending == 1
+    assert writer.commits == ["commit1", "commit2"]
+
+
+@respx.mock
+async def test_writer_flushes_once_max_seconds_have_passed(db: AsyncGitDb) -> None:
+    register_commit_endpoints(respx, ["blobA"])
+    writer = db.writer("bulk", max_seconds=0)
+    await writer.insert("users", {"name": "Ada"})
+    assert writer.pending == 0
+    assert writer.commits == ["commit1"]
+
+
+@respx.mock
+async def test_writer_discards_pending_work_on_error(db: AsyncGitDb) -> None:
+    with pytest.raises(RuntimeError):
+        async with db.writer("bulk", max_operations=10) as writer:
+            await writer.put("users", "1", {"name": "Ada"})
+            raise RuntimeError("boom")
+    assert writer.pending == 0
+    assert len(respx.calls) == 0
+
+
+@respx.mock
+async def test_writer_keeps_writes_queued_by_other_tasks_during_a_flush(db: AsyncGitDb) -> None:
+    register_commit_endpoints(respx, ["blobA", "blobB"])
+    respx.post(f"{API}/repos/{REPO}/git/commits").mock(
+        side_effect=[json_response({"sha": "commit1"}, 201), json_response({"sha": "commit2"}, 201)]
+    )
+
+    async def build_tree(request: Any) -> Any:
+        await asyncio.sleep(0)  # suspend mid-flush, as real network I/O does
+        return json_response({"sha": "tree1"}, 201)
+
+    respx.post(f"{API}/repos/{REPO}/git/trees").mock(side_effect=build_tree)
+    async with db.writer("bulk") as writer:
+        await writer.put("users", "ada", {"name": "Ada"})
+        await asyncio.gather(writer.flush(), writer.put("users", "bob", {"name": "Bob"}))
+
+    assert writer.commits == ["commit1", "commit2"]
+    trees = [
+        [entry["path"] for entry in json.loads(call.request.content)["tree"]]
+        for call in respx.calls
+        if str(call.request.url).endswith("/git/trees")
+    ]
+    assert trees == [["data/users/ada.json"], ["data/users/bob.json"]]
+
+
+def register_transaction(mock: Any, publish: Any = None) -> None:
+    """Base ``main`` at commit0, a ``work`` branch at commit5, and the ref endpoints."""
+    mock.get(f"{API}/repos/{REPO}/git/ref/heads/main").mock(
+        return_value=json_response({"object": {"sha": "commit0"}})
+    )
+    mock.post(f"{API}/repos/{REPO}/git/refs").mock(return_value=json_response({}, 201))
+    mock.get(f"{API}/repos/{REPO}/git/ref/heads/work").mock(
+        return_value=json_response({"object": {"sha": "commit5"}})
+    )
+    mock.patch(f"{API}/repos/{REPO}/git/refs/heads/main").mock(
+        return_value=publish or json_response({"object": {"sha": "commit5"}})
+    )
+    mock.delete(f"{API}/repos/{REPO}/git/refs/heads/work").mock(return_value=httpx.Response(204))
+
+
+@respx.mock
+async def test_transaction_fast_forwards_the_target_branch(db: AsyncGitDb) -> None:
+    register_transaction(respx)
+    cached_path = "data/users/ada.json"
+    db._store(cached_path, sha="old", document={"_id": "ada", "age": 20})
+    async with db.transaction(branch="work") as tx:
+        assert tx.view.branch == "work"
+        assert tx.collection("users").db is tx.view
+    assert tx.head_sha == "commit5"
+    assert db.cache.get(cached_path) is None
+    assert await db.resolve_ref() == "commit5"
+
+    created = json.loads(respx.calls[1].request.content)
+    assert created == {"ref": "refs/heads/work", "sha": "commit0"}
+    published = json.loads(respx.calls[3].request.content)
+    assert published == {"sha": "commit5", "force": False}
+    assert respx.calls[4].request.method == "DELETE"
+
+
+@respx.mock
+async def test_transaction_rolls_back_on_error(db: AsyncGitDb) -> None:
+    register_transaction(respx)
+    with pytest.raises(RuntimeError):
+        async with db.transaction(branch="work"):
+            raise RuntimeError("boom")
+    assert [call.request.method for call in respx.calls] == ["GET", "POST", "DELETE"]
+
+
+@respx.mock
+async def test_transaction_keeps_the_work_branch_when_publishing_conflicts(
+    db: AsyncGitDb,
+) -> None:
+    register_transaction(
+        respx, publish=json_response({"message": "Update is not a fast forward"}, 422)
+    )
+    with pytest.raises(ConflictError) as excinfo:
+        async with db.transaction(branch="work"):
+            pass
+    assert "work" in str(excinfo.value)
+    assert not [call for call in respx.calls if call.request.method == "DELETE"]
+
+
+@respx.mock
 async def test_indexed_writes_update_the_index_in_the_same_commit() -> None:
     db = AsyncGitDb(REPO, token="t", indexes={"users": ["email"]})
     respx.get(f"{CONTENTS}/data/_index/users/email.json").mock(
@@ -545,6 +662,56 @@ async def test_find_by_revalidates_cached_index_candidates() -> None:
         '"new"',
         '"new"',
     ]
+
+
+@respx.mock
+async def test_find_range_reads_the_index_and_find_prefix_scans() -> None:
+    db = AsyncGitDb(REPO, token="t", indexes={"users": ["age"]})
+    people = {
+        "ada": {"_id": "ada", "name": "Ada", "age": 36},
+        "bob": {"_id": "bob", "name": "Bob", "age": 25},
+    }
+    index_path = "data/_index/users/age.json"
+    respx.get(f"{CONTENTS}/{index_path}").mock(
+        return_value=json_response(
+            contents_payload(index_path, build_index("users", "age", people))
+        )
+    )
+    for doc_id, document in people.items():
+        path = f"data/users/{doc_id}.json"
+        respx.get(f"{CONTENTS}/{path}").mock(
+            return_value=json_response(contents_payload(path, document))
+        )
+    register_documents(respx, people)
+    users = db.collection("users")
+
+    def listed() -> bool:
+        return any("/git/trees/" in str(call.request.url) for call in respx.calls)
+
+    assert [doc["_id"] for doc in await users.find_range("age", lt=40)] == ["bob", "ada"]
+    assert not listed()
+    assert [doc["_id"] for doc in await users.find_prefix("name", "A")] == ["ada"]
+    assert listed()
+
+
+@respx.mock
+async def test_find_range_revalidates_cached_candidate_documents() -> None:
+    db = AsyncGitDb(REPO, token="t", indexes={"users": ["age"]})
+    path = "data/users/ada.json"
+    db._store(path, sha="old", document={"_id": "ada", "age": 20})
+    index_path = "data/_index/users/age.json"
+    index = build_index("users", "age", {"ada": {"_id": "ada", "age": 30}})
+    respx.get(f"{CONTENTS}/{index_path}").mock(
+        return_value=json_response(contents_payload(index_path, index))
+    )
+    respx.get(f"{CONTENTS}/{path}").mock(
+        return_value=json_response(contents_payload(path, {"_id": "ada", "age": 30}, "new"))
+    )
+
+    matches = await db.collection("users").find_range("age", gte=25)
+
+    assert [doc["age"] for doc in matches] == [30]
+    assert len(respx.calls) == 2
 
 
 @respx.mock

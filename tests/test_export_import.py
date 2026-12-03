@@ -7,9 +7,10 @@ import io
 import re
 import sqlite3
 import zipfile
+from collections.abc import Iterator, Mapping, Sequence
 from datetime import date, datetime
 from decimal import Decimal
-from typing import Any, Dict, Iterator, List, Mapping, Optional, Sequence
+from typing import Any
 from uuid import UUID
 
 import pytest
@@ -206,9 +207,9 @@ def test_from_dbapi_accepts_mapping_rows() -> None:
         description = (("id", None),)
 
         def __init__(self) -> None:
-            self._rows: List[Dict[str, Any]] = [{"id": 1, "when": date(2024, 1, 2)}]
+            self._rows: list[dict[str, Any]] = [{"id": 1, "when": date(2024, 1, 2)}]
 
-        def fetchmany(self, size: int) -> List[Dict[str, Any]]:
+        def fetchmany(self, size: int) -> list[dict[str, Any]]:
             rows, self._rows = self._rows[:size], self._rows[size:]
             return rows
 
@@ -225,9 +226,9 @@ def test_from_dbapi_disambiguates_columns_colliding_with_generated_suffixes() ->
         description = (("id_2", None), ("id", None), ("id", None))
 
         def __init__(self) -> None:
-            self._rows: List[tuple[Any, ...]] = [("a", "b", "c")]
+            self._rows: list[tuple[Any, ...]] = [("a", "b", "c")]
 
-        def fetchmany(self, size: int) -> List[tuple[Any, ...]]:
+        def fetchmany(self, size: int) -> list[tuple[Any, ...]]:
             rows, self._rows = self._rows[:size], self._rows[size:]
             return rows
 
@@ -262,12 +263,12 @@ class FakeMongoCursor:
 class FakeMongoCollection:
     def __init__(self, documents: Sequence[Mapping[str, Any]]) -> None:
         self.documents = list(documents)
-        self.calls: List[Any] = []
+        self.calls: list[Any] = []
 
     def find(
         self,
         filter: Mapping[str, Any],
-        projection: Optional[Mapping[str, Any]] = None,
+        projection: Mapping[str, Any] | None = None,
     ) -> FakeMongoCursor:
         self.calls.append((filter, projection))
         return FakeMongoCursor(self.documents)
@@ -385,7 +386,7 @@ def test_import_records_rejects_unusable_ids(db: GitDb) -> None:
         db.collection("users").import_records([{"_id": "../escape"}])
 
 
-def _blob_bodies() -> List[Dict[str, Any]]:
+def _blob_bodies() -> list[dict[str, Any]]:
     import json
 
     return [

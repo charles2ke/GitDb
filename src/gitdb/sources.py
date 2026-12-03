@@ -17,10 +17,10 @@ from __future__ import annotations
 
 import base64
 import uuid
-from collections.abc import Mapping, Sequence, Set
+from collections.abc import Iterable, Iterator, Mapping, Sequence, Set
 from datetime import date, datetime, time
 from decimal import Decimal
-from typing import Any, Dict, Iterable, Iterator, List, Optional
+from typing import Any
 
 from .errors import ValidationError
 
@@ -72,24 +72,24 @@ def normalize_value(value: Any) -> Any:
     return str(value)
 
 
-def normalize_record(record: Mapping[str, Any]) -> Dict[str, Any]:
+def normalize_record(record: Mapping[str, Any]) -> dict[str, Any]:
     """Return ``record`` as a JSON-safe document."""
     if not isinstance(record, Mapping):
         raise ValidationError(f"record must be a mapping, got {type(record).__name__}")
     return {str(key): normalize_value(value) for key, value in record.items()}
 
 
-def from_records(records: Iterable[Mapping[str, Any]]) -> Iterator[Dict[str, Any]]:
+def from_records(records: Iterable[Mapping[str, Any]]) -> Iterator[dict[str, Any]]:
     """Normalise an iterable of mappings (any non-relational source)."""
     for record in records:
         yield normalize_record(record)
 
 
-def _column_names(cursor: Any) -> List[str]:
+def _column_names(cursor: Any) -> list[str]:
     description = getattr(cursor, "description", None)
     if not description:
         raise ValidationError("cursor has no description; run a SELECT before importing")
-    names: List[str] = []
+    names: list[str] = []
     seen: set[str] = set()
     for position, column in enumerate(description):
         name = str(column[0]) if column[0] is not None else f"column_{position}"
@@ -108,7 +108,7 @@ def _column_names(cursor: Any) -> List[str]:
     return names
 
 
-def from_dbapi(cursor: Any, *, fetch_size: int = FETCH_SIZE) -> Iterator[Dict[str, Any]]:
+def from_dbapi(cursor: Any, *, fetch_size: int = FETCH_SIZE) -> Iterator[dict[str, Any]]:
     """Yield one document per row of an executed :pep:`249` ``cursor``.
 
     Rows are pulled in ``fetch_size`` chunks so large tables never have to fit
@@ -131,7 +131,7 @@ def from_dbapi(cursor: Any, *, fetch_size: int = FETCH_SIZE) -> Iterator[Dict[st
                 raise ValidationError(
                     f"row has {len(values)} values but the cursor describes {len(columns)} columns"
                 )
-            yield normalize_record(dict(zip(columns, values)))
+            yield normalize_record(dict(zip(columns, values, strict=True)))
 
 
 def from_sql(
@@ -140,7 +140,7 @@ def from_sql(
     parameters: Any = None,
     *,
     fetch_size: int = FETCH_SIZE,
-) -> Iterator[Dict[str, Any]]:
+) -> Iterator[dict[str, Any]]:
     """Run ``query`` on a :pep:`249` ``connection`` and yield its rows as documents.
 
     The cursor is closed once the iterator is exhausted or garbage collected.
@@ -160,11 +160,11 @@ def from_sql(
 
 def from_mongo(
     collection: Any,
-    filter: Optional[Mapping[str, Any]] = None,
+    filter: Mapping[str, Any] | None = None,
     *,
-    projection: Optional[Mapping[str, Any]] = None,
-    limit: Optional[int] = None,
-) -> Iterator[Dict[str, Any]]:
+    projection: Mapping[str, Any] | None = None,
+    limit: int | None = None,
+) -> Iterator[dict[str, Any]]:
     """Yield documents from a MongoDB-style ``collection`` (anything with ``find``).
 
     ``ObjectId`` values are stringified by :func:`normalize_value`, so the
@@ -181,7 +181,7 @@ def from_mongo(
     yield from from_records(cursor)
 
 
-def record_id(record: Mapping[str, Any], *, id_field: str = "_id") -> Optional[str]:
+def record_id(record: Mapping[str, Any], *, id_field: str = "_id") -> str | None:
     """Return the document id carried by ``record``, or ``None`` when absent."""
     value = record.get(id_field)
     if value is None:

@@ -2,8 +2,7 @@
 
 from __future__ import annotations
 
-from datetime import datetime, timezone
-from typing import Optional
+from datetime import UTC, datetime
 
 __all__ = [
     "GitDbError",
@@ -18,7 +17,7 @@ __all__ = [
 class GitDbError(Exception):
     """Base class for every error raised by GitDb."""
 
-    def __init__(self, message: str, *, status: Optional[int] = None) -> None:
+    def __init__(self, message: str, *, status: int | None = None) -> None:
         super().__init__(message)
         self.message = message
         self.status = status
@@ -43,10 +42,10 @@ class RateLimitError(GitDbError):
         self,
         message: str,
         *,
-        status: Optional[int] = None,
-        retry_after: Optional[float] = None,
-        remaining: Optional[int] = None,
-        reset: Optional[float] = None,
+        status: int | None = None,
+        retry_after: float | None = None,
+        remaining: int | None = None,
+        reset: float | None = None,
     ) -> None:
         super().__init__(message, status=status)
         self.retry_after = retry_after
@@ -54,11 +53,11 @@ class RateLimitError(GitDbError):
         self.reset = reset
 
     @property
-    def reset_at(self) -> Optional[datetime]:
+    def reset_at(self) -> datetime | None:
         """The moment the rate limit window resets, as an aware UTC datetime."""
         if self.reset is None:
             return None
-        return datetime.fromtimestamp(self.reset, tz=timezone.utc)
+        return datetime.fromtimestamp(self.reset, tz=UTC)
 
 
 class AuthError(GitDbError):

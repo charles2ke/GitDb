@@ -1,4 +1,5 @@
-"""The asyncio client: :class:`AsyncGitDb`, :class:`AsyncCollection`, :class:`AsyncBatch`.
+"""The asyncio client: :class:`AsyncGitDb`, :class:`AsyncCollection`, :class:`AsyncBatch`,
+:class:`AsyncWriter` and :class:`AsyncTransaction`.
 
 The transport-independent logic (path building, id validation, JSON encoding,
 metadata stamping, index/manifest maintenance, caching and rate-limit pacing) is
@@ -14,10 +15,12 @@ Requires the ``async`` extra::
 from __future__ import annotations
 
 import asyncio
+import builtins
+import time
 from bisect import bisect_right
-from collections.abc import AsyncIterator, Iterable, Mapping, Sequence
+from collections.abc import AsyncIterator, Callable, Iterable, Mapping, Sequence
 from types import TracebackType
-from typing import Any, Callable, Dict, List, Optional, Tuple, Type, Union
+from typing import Any
 from urllib.parse import quote
 
 from .async_http import AsyncGitHubClient
@@ -35,6 +38,7 @@ from .client import (
 )
 from .derived import (
     CollectionConfig,
+    RangeLookup,
     apply_index,
     apply_manifest,
     build_index,
@@ -59,7 +63,7 @@ from .ids import new_id, validate_id, validate_name
 from .paths import PathResolver
 from .ratelimit import RateLimit
 
-__all__ = ["AsyncGitDb", "AsyncCollection", "AsyncBatch"]
+__all__ = ["AsyncGitDb", "AsyncCollection", "AsyncBatch", "AsyncWriter", "AsyncTransaction"]
 
 
 class AsyncGitDb:
@@ -73,14 +77,14 @@ class AsyncGitDb:
     def __init__(
         self,
         repo: str,
-        token: Optional[str] = None,
+        token: str | None = None,
         *,
         branch: str = "main",
         root: str = "data",
         api_url: str = DEFAULT_API_URL,
         raw_url: str = DEFAULT_RAW_URL,
-        client: Optional[Any] = None,
-        auth: Optional[Any] = None,
+        client: Any | None = None,
+        auth: Any | None = None,
         max_retries: int = 3,
         backoff_factor: float = 0.5,
         timeout: float = 30.0,
@@ -88,18 +92,18 @@ class AsyncGitDb:
         shard_width: int = 2,
         conflict_retries: int = 2,
         batch_retries: int = 2,
-        cache: Union[bool, Cache] = True,
+        cache: bool | Cache = True,
         read_only: bool = False,
-        committer: Optional[Mapping[str, str]] = None,
-        author: Optional[Mapping[str, str]] = None,
+        committer: Mapping[str, str] | None = None,
+        author: Mapping[str, str] | None = None,
         concurrency: int = 8,
-        indexes: Optional[Mapping[str, Sequence[str]]] = None,
-        manifests: Optional[Union[Mapping[str, Sequence[str]], Iterable[str]]] = None,
+        indexes: Mapping[str, Sequence[str]] | None = None,
+        manifests: Mapping[str, Sequence[str]] | Iterable[str] | None = None,
         use_graphql: bool = False,
         graphql_batch_size: int = GRAPHQL_BATCH_SIZE,
         contents_max_bytes: int = CONTENTS_MAX_BYTES,
         pace_requests: bool = True,
-        ref: Optional[str] = None,
+        ref: str | None = None,
         pin_ref: bool = True,
     ) -> None:
         if not isinstance(repo, str) or repo.count("/") != 1 or not all(repo.split("/")):
@@ -137,12 +141,12 @@ class AsyncGitDb:
             pace_requests=pace_requests,
         )
         self.cache: Cache = _make_cache(cache)
-        self._collections: Dict[str, AsyncCollection] = {}
-        # Created lazily: on Python 3.9 a Semaphore built outside a running loop
-        # binds itself to the wrong loop.
-        self._semaphore: Optional[asyncio.Semaphore] = None
-        self._semaphore_loop: Optional[asyncio.AbstractEventLoop] = None
-        self._resolved_ref: Optional[str] = ref
+        self._collections: dict[str, AsyncCollection] = {}
+        # Created per running loop: asyncio primitives bind to the first loop that
+        # waits on them, so one Semaphore cannot be shared across event loops.
+        self._semaphore: asyncio.Semaphore | None = None
+        self._semaphore_loop: asyncio.AbstractEventLoop | None = None
+        self._resolved_ref: str | None = ref
         self._owns_client = True
 
     # ------------------------------------------------------------------ paths
@@ -178,7 +182,7 @@ class AsyncGitDb:
         return self.paths.manifest_path(collection)
 
     @staticmethod
-    def id_from_path(path: str) -> Optional[str]:
+    def id_from_path(path: str) -> str | None:
         return PathResolver.id_from_path(path)
 
     def config(self, collection: str) -> CollectionConfig:
@@ -198,9 +202,9 @@ class AsyncGitDb:
     def _view(
         self,
         *,
-        branch: Optional[str] = None,
-        ref: Optional[str] = None,
-        read_only: Optional[bool] = None,
+        branch: str | None = None,
+        ref: str | None = None,
+        read_only: bool | None = None,
     ) -> AsyncGitDb:
         clone = object.__new__(AsyncGitDb)
         clone.__dict__.update(self.__dict__)
@@ -258,7 +262,7 @@ class AsyncGitDb:
         return await self.client.rate_limit(resource)
 
     # ------------------------------------------------------------------ cache
-    def invalidate(self, path: Optional[str] = None) -> None:
+    def invalidate(self, path: str | None = None) -> None:
         if path is None:
             self.cache.clear()
         else:
@@ -268,26 +272,24 @@ class AsyncGitDb:
         self,
         path: str,
         *,
-        sha: Optional[str] = None,
-        etag: Optional[str] = None,
-        document: Optional[Mapping[str, Any]] = None,
+        sha: str | None = None,
+        etag: str | None = None,
+        document: Mapping[str, Any] | None = None,
     ) -> None:
         self.cache.set(
             path, CacheEntry(sha=sha, etag=etag, document=dict(document) if document else None)
         )
 
     # ------------------------------------------------------------------ reads
-    async def _read(
-        self, path: str, *, fresh: bool = False
-    ) -> Tuple[Optional[Document], Optional[str]]:
+    async def _read(self, path: str, *, fresh: bool = False) -> tuple[Document | None, str | None]:
         if self.read_only and not fresh:
             return await self._read_raw(path)
         return await self._read_contents(path)
 
-    async def _read_raw(self, path: str) -> Tuple[Optional[Document], Optional[str]]:
+    async def _read_raw(self, path: str) -> tuple[Document | None, str | None]:
         entry = self.cache.get(path)
         url = f"{self.raw_url}/{self.repo}/{await self._raw_ref()}/{path}"
-        headers: Dict[str, str] = {}
+        headers: dict[str, str] = {}
         if entry is not None and entry.etag and entry.document is not None:
             headers["If-None-Match"] = entry.etag
         response = await self.client.request("GET", url, headers=headers or None, allow_404=True)
@@ -300,9 +302,9 @@ class AsyncGitDb:
         self._store(path, etag=response.headers.get("ETag"), document=document)
         return document, None
 
-    async def _read_contents(self, path: str) -> Tuple[Optional[Document], Optional[str]]:
+    async def _read_contents(self, path: str) -> tuple[Document | None, str | None]:
         entry = self.cache.get(path)
-        headers: Dict[str, str] = {}
+        headers: dict[str, str] = {}
         if entry is not None and entry.etag and entry.document is not None:
             headers["If-None-Match"] = entry.etag
         response = await self.client.request(
@@ -334,7 +336,7 @@ class AsyncGitDb:
             return await self._read_blob(sha, path)
         raise ValidationError(f"stored document at {path} has no readable content")
 
-    async def _read_blob(self, sha: str, path: Optional[str] = None) -> Document:
+    async def _read_blob(self, sha: str, path: str | None = None) -> Document:
         """Fetch one blob by sha using the raw media type (no size limit)."""
         response = await self.client.request(
             "GET",
@@ -350,7 +352,7 @@ class AsyncGitDb:
             return decode_document(document["content"], path)
         return document
 
-    async def _sha(self, path: str, *, refresh: bool = False) -> Optional[str]:
+    async def _sha(self, path: str, *, refresh: bool = False) -> str | None:
         if not refresh:
             entry = self.cache.get(path)
             if entry is not None and entry.sha is not None:
@@ -358,10 +360,10 @@ class AsyncGitDb:
         _, sha = await self._read_contents(path)
         return sha
 
-    async def _read_many(self, entries: Sequence[TreeEntry]) -> Dict[str, Document]:
+    async def _read_many(self, entries: Sequence[TreeEntry]) -> dict[str, Document]:
         """Fetch many documents concurrently, reusing cached bodies."""
-        results: Dict[str, Document] = {}
-        pending: List[TreeEntry] = []
+        results: dict[str, Document] = {}
+        pending: list[TreeEntry] = []
         for entry in entries:
             cached = self.cache.get(entry.path)
             if (
@@ -384,7 +386,7 @@ class AsyncGitDb:
                 results[path] = document
         return results
 
-    async def _fetch_one(self, entry: TreeEntry) -> Tuple[str, Optional[Document]]:
+    async def _fetch_one(self, entry: TreeEntry) -> tuple[str, Document | None]:
         if entry.sha and not self.read_only:
             blob = await self._read_blob(entry.sha, entry.path)
             self._store(entry.path, sha=entry.sha, document=blob)
@@ -400,7 +402,7 @@ class AsyncGitDb:
             self._semaphore_loop = loop
         return self._semaphore
 
-    async def _gather(self, function: Callable[[Any], Any], items: Sequence[Any]) -> List[Any]:
+    async def _gather(self, function: Callable[[Any], Any], items: Sequence[Any]) -> list[Any]:
         """Run ``function`` over ``items`` with at most ``concurrency`` in flight."""
         if not items:
             return []
@@ -412,9 +414,9 @@ class AsyncGitDb:
 
         return list(await asyncio.gather(*(guarded(item) for item in items)))
 
-    async def _graphql_documents(self, paths: Sequence[str]) -> Dict[str, Document]:
+    async def _graphql_documents(self, paths: Sequence[str]) -> dict[str, Document]:
         owner, name = self.repo.split("/")
-        found: Dict[str, Document] = {}
+        found: dict[str, Document] = {}
         for start in range(0, len(paths), self.graphql_batch_size):
             chunk = list(paths[start : start + self.graphql_batch_size])
             aliases = {f"d{index}": path for index, path in enumerate(chunk)}
@@ -447,8 +449,8 @@ class AsyncGitDb:
         if self.read_only:
             raise AuthError("this AsyncGitDb instance is read-only")
 
-    def _commit_fields(self, message: str) -> Dict[str, Any]:
-        body: Dict[str, Any] = {"message": message, "branch": self.branch}
+    def _commit_fields(self, message: str) -> dict[str, Any]:
+        body: dict[str, Any] = {"message": message, "branch": self.branch}
         if self.committer:
             body["committer"] = self.committer
         if self.author:
@@ -460,7 +462,7 @@ class AsyncGitDb:
         path: str,
         document: Mapping[str, Any],
         *,
-        sha: Optional[str],
+        sha: str | None,
         message: str,
     ) -> str:
         self._assert_writable()
@@ -500,17 +502,17 @@ class AsyncGitDb:
         deletes: Sequence[str] = (),
         *,
         message: str,
-        verify: Optional[Callable[[], Any]] = None,
-        retries: Optional[int] = None,
+        verify: Callable[[], Any] | None = None,
+        retries: int | None = None,
     ) -> CommitResult:
         """Write ``puts``/``deletes`` as one commit (blobs → tree → commit → ref)."""
         self._assert_writable()
         if verify is not None:
             await verify()
-        blobs: Dict[str, str] = {}
+        blobs: dict[str, str] = {}
         for path, document in puts.items():
             blobs[path] = await self._create_blob(document)
-        entries: List[Dict[str, Any]] = [
+        entries: list[dict[str, Any]] = [
             {"path": path, "mode": BLOB_MODE, "type": "blob", "sha": blobs[path]} for path in puts
         ]
         entries.extend(
@@ -518,7 +520,7 @@ class AsyncGitDb:
         )
 
         attempts = (self.batch_retries if retries is None else max(0, int(retries))) + 1
-        last_error: Optional[ConflictError] = None
+        last_error: ConflictError | None = None
         for attempt in range(attempts):
             if verify is not None and attempt:
                 await verify()
@@ -532,7 +534,7 @@ class AsyncGitDb:
                 json={"base_tree": commit_payload["tree"]["sha"], "tree": entries},
             )
             tree = tree_response.json()
-            commit_body: Dict[str, Any] = {
+            commit_body: dict[str, Any] = {
                 "message": message,
                 "tree": tree["sha"],
                 "parents": [base_commit],
@@ -573,10 +575,10 @@ class AsyncGitDb:
     async def _derived_documents(
         self,
         collection: str,
-        changes: Mapping[str, Optional[Mapping[str, Any]]],
-    ) -> Dict[str, Document]:
+        changes: Mapping[str, Mapping[str, Any] | None],
+    ) -> dict[str, Document]:
         config = self.config(collection)
-        updates: Dict[str, Document] = {}
+        updates: dict[str, Document] = {}
         for field in config.indexes:
             path = self.index_path(collection, field)
             current, _ = await self._read(path)
@@ -594,7 +596,7 @@ class AsyncGitDb:
             )
         return updates
 
-    async def reindex(self, collection: str, *, message: Optional[str] = None) -> Optional[str]:
+    async def reindex(self, collection: str, *, message: str | None = None) -> str | None:
         """Rebuild every index and manifest of ``collection`` in one commit."""
         self._assert_writable()
         config = self.config(collection)
@@ -605,7 +607,7 @@ class AsyncGitDb:
             for document in await self.collection(collection).all()
             if document.get("_id")
         }
-        updates: Dict[str, Document] = {}
+        updates: dict[str, Document] = {}
         for field in config.indexes:
             updates[self.index_path(collection, field)] = build_index(collection, field, documents)
         if config.manifest:
@@ -616,14 +618,14 @@ class AsyncGitDb:
         return result.sha
 
     # ------------------------------------------------------------------ trees
-    async def _tree(self, expression: str, *, recursive: bool = True) -> Dict[str, Any]:
+    async def _tree(self, expression: str, *, recursive: bool = True) -> dict[str, Any]:
         payload = await self.client.get_json(
             f"/repos/{self.repo}/git/trees/{quote(expression, safe='')}",
             params={"recursive": "1"} if recursive else None,
         )
         return payload if isinstance(payload, dict) else {}
 
-    async def _list_entries(self, prefix: str) -> List[TreeEntry]:
+    async def _list_entries(self, prefix: str) -> list[TreeEntry]:
         entries = await self._scoped_entries(prefix)
         if entries is None:
             entries = await self._repository_entries(prefix)
@@ -634,7 +636,7 @@ class AsyncGitDb:
                 self._store(entry.path, sha=entry.sha)
         return sorted(entries, key=lambda entry: entry.path)
 
-    async def _scoped_entries(self, prefix: str) -> Optional[List[TreeEntry]]:
+    async def _scoped_entries(self, prefix: str) -> list[TreeEntry] | None:
         """List the collection subtree only — far smaller than the whole repo tree."""
         try:
             payload = await self._tree(f"{self.read_ref}:{prefix}")
@@ -648,7 +650,7 @@ class AsyncGitDb:
             if entry.get("type") == "blob" and str(entry.get("path", "")).endswith(".json")
         ]
 
-    async def _descend(self, prefix: str) -> List[TreeEntry]:
+    async def _descend(self, prefix: str) -> list[TreeEntry]:
         """Walk a truncated tree one shard at a time instead of listing everything."""
         try:
             payload = await self._tree(f"{self.read_ref}:{prefix}", recursive=False)
@@ -656,7 +658,7 @@ class AsyncGitDb:
             return await self._contents_entries(prefix)
         if payload.get("truncated"):
             return await self._contents_entries(prefix)
-        found: List[TreeEntry] = []
+        found: list[TreeEntry] = []
         for entry in payload.get("tree", []):
             name = str(entry.get("path", ""))
             if entry.get("type") == "blob" and name.endswith(".json"):
@@ -668,7 +670,7 @@ class AsyncGitDb:
                 found.extend(nested)
         return found
 
-    async def _repository_entries(self, prefix: str) -> Optional[List[TreeEntry]]:
+    async def _repository_entries(self, prefix: str) -> list[TreeEntry] | None:
         try:
             payload = await self._tree(self.read_ref)
         except GitDbError:
@@ -684,8 +686,8 @@ class AsyncGitDb:
             and str(entry["path"]).endswith(".json")
         ]
 
-    async def _contents_entries(self, prefix: str) -> List[TreeEntry]:
-        found: List[TreeEntry] = []
+    async def _contents_entries(self, prefix: str) -> list[TreeEntry]:
+        found: list[TreeEntry] = []
         pending = [prefix]
         while pending:
             current = pending.pop()
@@ -707,20 +709,20 @@ class AsyncGitDb:
                     found.append(TreeEntry(str(entry["path"]), entry.get("sha")))
         return found
 
-    async def _list_paths(self, prefix: str) -> List[str]:
+    async def _list_paths(self, prefix: str) -> list[str]:
         return [entry.path for entry in await self._list_entries(prefix)]
 
     # ---------------------------------------------------------------- history
     async def history(
         self, collection: str, doc_id: str, *, limit: int = 30
-    ) -> List[Dict[str, Any]]:
+    ) -> list[dict[str, Any]]:
         """Return the commit history of a single document, newest first."""
         path = self.document_path(collection, doc_id)
         commits = await self.client.get_json(
             f"/repos/{self.repo}/commits",
             params={"path": path, "sha": self.read_ref, "per_page": min(limit, 100)},
         )
-        history: List[Dict[str, Any]] = []
+        history: list[dict[str, Any]] = []
         for commit in commits[:limit]:
             info = commit.get("commit", {})
             history.append(
@@ -734,7 +736,7 @@ class AsyncGitDb:
             )
         return history
 
-    async def _read_at(self, path: str, commit_sha: str) -> Optional[Document]:
+    async def _read_at(self, path: str, commit_sha: str) -> Document | None:
         response = await self.client.request(
             "GET",
             f"/repos/{self.repo}/contents/{path}",
@@ -748,7 +750,7 @@ class AsyncGitDb:
             raise ValidationError(f"{path} is a directory, not a document")
         return await self._document_from_contents(payload, path)
 
-    async def revert(self, commit_sha: str, *, message: Optional[str] = None) -> Optional[str]:
+    async def revert(self, commit_sha: str, *, message: str | None = None) -> str | None:
         """Undo ``commit_sha`` by committing its inverse (history is never rewritten)."""
         self._assert_writable()
         commit = await self.client.get_json(f"/repos/{self.repo}/commits/{commit_sha}")
@@ -756,8 +758,8 @@ class AsyncGitDb:
         if not parents:
             raise ValidationError(f"commit {commit_sha} has no parent to revert to")
         parent = str(parents[0]["sha"])
-        puts: Dict[str, Document] = {}
-        deletes: List[str] = []
+        puts: dict[str, Document] = {}
+        deletes: list[str] = []
         for changed in commit.get("files") or []:
             path = str(changed.get("filename", ""))
             if not path.endswith(".json") or (self.root and not path.startswith(f"{self.root}/")):
@@ -778,6 +780,27 @@ class AsyncGitDb:
         self._assert_writable()
         return AsyncBatch(self, message)
 
+    def writer(
+        self,
+        message: str = "gitdb writer",
+        *,
+        max_operations: int = 100,
+        max_seconds: float = 5.0,
+    ) -> AsyncWriter:
+        """Return an :class:`AsyncWriter` that coalesces many writes into few commits."""
+        self._assert_writable()
+        return AsyncWriter(self, message, max_operations=max_operations, max_seconds=max_seconds)
+
+    def transaction(
+        self,
+        message: str = "gitdb transaction",
+        *,
+        branch: str | None = None,
+    ) -> AsyncTransaction:
+        """Return an :class:`AsyncTransaction` staging several commits on a work branch."""
+        self._assert_writable()
+        return AsyncTransaction(self, message, branch=branch)
+
     # ------------------------------------------------------------ maintenance
     async def compact(self, *, message: str = "gitdb compaction", confirm: bool = False) -> str:
         """Squash the whole branch history into a single commit (destructive)."""
@@ -789,7 +812,7 @@ class AsyncGitDb:
             )
         head = await self.resolve_ref(refresh=True)
         payload = await self.client.get_json(f"/repos/{self.repo}/git/commits/{head}")
-        body: Dict[str, Any] = {
+        body: dict[str, Any] = {
             "message": message,
             "tree": payload["tree"]["sha"],
             "parents": [],
@@ -818,9 +841,9 @@ class AsyncGitDb:
 
     async def __aexit__(
         self,
-        exc_type: Optional[Type[BaseException]],
-        exc: Optional[BaseException],
-        tb: Optional[TracebackType],
+        exc_type: type[BaseException] | None,
+        exc: BaseException | None,
+        tb: TracebackType | None,
     ) -> None:
         await self.aclose()
 
@@ -851,8 +874,8 @@ class AsyncCollection:
         self,
         document: Mapping[str, Any],
         *,
-        id: Optional[str] = None,
-        message: Optional[str] = None,
+        id: str | None = None,
+        message: str | None = None,
     ) -> str:
         """Create a new document and return its id."""
         doc_id = validate_id(id) if id is not None else new_id()
@@ -865,7 +888,7 @@ class AsyncCollection:
             await self.db._write(path, payload, sha=None, message=commit_message)
         return doc_id
 
-    async def get(self, doc_id: str, *, fresh: bool = False) -> Optional[Document]:
+    async def get(self, doc_id: str, *, fresh: bool = False) -> Document | None:
         """Return the document, or ``None`` when it does not exist."""
         document, _ = await self.db._read(self.document_path(doc_id), fresh=fresh)
         return document
@@ -878,8 +901,8 @@ class AsyncCollection:
         doc_id: str,
         document: Mapping[str, Any],
         *,
-        message: Optional[str] = None,
-        expected_rev: Optional[int] = None,
+        message: str | None = None,
+        expected_rev: int | None = None,
     ) -> Document:
         """Overwrite a document wholesale (it must already exist)."""
         return await self._modify(
@@ -891,8 +914,8 @@ class AsyncCollection:
         doc_id: str,
         patch: Mapping[str, Any],
         *,
-        message: Optional[str] = None,
-        expected_rev: Optional[int] = None,
+        message: str | None = None,
+        expected_rev: int | None = None,
     ) -> Document:
         """Shallow-merge ``patch`` into an existing document."""
         return await self._modify(
@@ -904,7 +927,7 @@ class AsyncCollection:
         doc_id: str,
         document: Mapping[str, Any],
         *,
-        message: Optional[str] = None,
+        message: str | None = None,
     ) -> Document:
         """Update the document when it exists, otherwise create it."""
         try:
@@ -922,13 +945,13 @@ class AsyncCollection:
         changes: Mapping[str, Any],
         *,
         merge: bool,
-        message: Optional[str],
-        expected_rev: Optional[int] = None,
+        message: str | None,
+        expected_rev: int | None = None,
     ) -> Document:
         validate_id(doc_id)
         path = self.document_path(doc_id)
         attempts = 1 if expected_rev is not None else self.db.conflict_retries + 1
-        last_error: Optional[ConflictError] = None
+        last_error: ConflictError | None = None
         for _ in range(attempts):
             existing, sha = await self.db._read(path)
             if existing is None or sha is None:
@@ -956,8 +979,8 @@ class AsyncCollection:
         self,
         doc_id: str,
         *,
-        message: Optional[str] = None,
-        expected_rev: Optional[int] = None,
+        message: str | None = None,
+        expected_rev: int | None = None,
     ) -> None:
         """Delete a document, raising :class:`NotFoundError` when it is missing."""
         validate_id(doc_id)
@@ -975,7 +998,7 @@ class AsyncCollection:
             return
 
         attempts = self.db.conflict_retries + 1
-        last_error: Optional[ConflictError] = None
+        last_error: ConflictError | None = None
         for _ in range(attempts):
             sha = await self.db._sha(path, refresh=last_error is not None)
             if sha is None:
@@ -992,19 +1015,19 @@ class AsyncCollection:
     async def _commit_document(
         self,
         doc_id: str,
-        document: Optional[Document],
+        document: Document | None,
         *,
         message: str,
-        expect_sha: Optional[str] = None,
+        expect_sha: str | None = None,
         expect_absent: bool = False,
     ) -> None:
         """Write a document and its derived index/manifest files in one commit."""
         path = self.document_path(doc_id)
-        changes: Dict[str, Optional[Mapping[str, Any]]] = {doc_id: document}
-        puts: Dict[str, Mapping[str, Any]] = dict(
+        changes: dict[str, Mapping[str, Any] | None] = {doc_id: document}
+        puts: dict[str, Mapping[str, Any]] = dict(
             await self.db._derived_documents(self.name, changes)
         )
-        deletes: List[str] = []
+        deletes: list[str] = []
         if document is None:
             deletes.append(path)
         else:
@@ -1024,8 +1047,8 @@ class AsyncCollection:
         doc_id: str,
         commit_sha: str,
         *,
-        message: Optional[str] = None,
-    ) -> Optional[Document]:
+        message: str | None = None,
+    ) -> Document | None:
         """Restore the document as it was at ``commit_sha`` with a new commit."""
         validate_id(doc_id)
         path = self.document_path(doc_id)
@@ -1043,14 +1066,16 @@ class AsyncCollection:
         return await self.upsert(doc_id, payload, message=commit_message)
 
     # -------------------------------------------------------------- iteration
-    async def list(self, limit: Optional[int] = None, *, after: Optional[str] = None) -> List[str]:
+    async def list(
+        self, limit: int | None = None, *, after: str | None = None
+    ) -> builtins.list[str]:
         """Return the sorted ids stored in this collection."""
         ids = await self._ids()
         if after is not None:
             ids = ids[bisect_right(ids, after) :]
         return ids[:limit] if limit is not None else ids
 
-    async def _ids(self) -> List[str]:
+    async def _ids(self) -> builtins.list[str]:
         if self.config.manifest:
             manifest, _ = await self.db._read(self.db.manifest_path(self.name))
             if manifest is not None:
@@ -1063,8 +1088,8 @@ class AsyncCollection:
             if doc_id is not None
         )
 
-    def _entries_for(self, ids: Sequence[str]) -> List[TreeEntry]:
-        entries: List[TreeEntry] = []
+    def _entries_for(self, ids: Sequence[str]) -> builtins.list[TreeEntry]:
+        entries: list[TreeEntry] = []
         for doc_id in ids:
             path = self.document_path(doc_id)
             cached = self.db.cache.get(path)
@@ -1073,7 +1098,7 @@ class AsyncCollection:
 
     async def _documents_for(
         self, ids: Sequence[str], *, revalidate: bool = False
-    ) -> List[Document]:
+    ) -> builtins.list[Document]:
         entries = (
             [TreeEntry(self.document_path(doc_id), None) for doc_id in ids]
             if revalidate
@@ -1083,12 +1108,12 @@ class AsyncCollection:
         return [found[entry.path] for entry in entries if entry.path in found]
 
     async def all(
-        self, *, limit: Optional[int] = None, after: Optional[str] = None
-    ) -> List[Document]:
+        self, *, limit: int | None = None, after: str | None = None
+    ) -> builtins.list[Document]:
         """Return every document in the collection, sorted by id."""
         return await self._documents_for(await self.list(limit=limit, after=after))
 
-    async def page(self, limit: int = 100, *, after: Optional[str] = None) -> Page:
+    async def page(self, limit: int = 100, *, after: str | None = None) -> Page:
         """Return one page of documents plus the cursor for the next page."""
         ids = await self.list(limit=limit, after=after)
         documents = await self._documents_for(ids)
@@ -1096,8 +1121,8 @@ class AsyncCollection:
         return Page(documents, cursor)
 
     async def pages(
-        self, size: int = 100, *, after: Optional[str] = None
-    ) -> AsyncIterator[List[Document]]:
+        self, size: int = 100, *, after: str | None = None
+    ) -> AsyncIterator[builtins.list[Document]]:
         """Yield the collection page by page without ever listing it all at once."""
         cursor = after
         while True:
@@ -1112,15 +1137,15 @@ class AsyncCollection:
         self,
         predicate: Callable[[Document], bool],
         *,
-        limit: Optional[int] = None,
-        after: Optional[str] = None,
-    ) -> List[Document]:
+        limit: int | None = None,
+        after: str | None = None,
+    ) -> builtins.list[Document]:
         """Client-side filter over every document in the collection.
 
         Documents are fetched in chunks, so a bounded search stops as soon as
         enough matches are found instead of downloading the whole collection.
         """
-        matches: List[Document] = []
+        matches: list[Document] = []
         ids = await self.list(after=after)
         for start in range(0, len(ids), SCAN_CHUNK):
             for document in await self._documents_for(ids[start : start + SCAN_CHUNK]):
@@ -1131,8 +1156,8 @@ class AsyncCollection:
         return matches
 
     async def find_by(
-        self, field: str, value: Any, *, limit: Optional[int] = None
-    ) -> List[Document]:
+        self, field: str, value: Any, *, limit: int | None = None
+    ) -> builtins.list[Document]:
         """Look documents up by field value, using an index when one exists."""
         if field not in self.config.indexes:
             return await self.find(lambda document: document.get(field) == value, limit=limit)
@@ -1144,6 +1169,60 @@ class AsyncCollection:
             ids = ids[:limit]
         return await self._documents_for(ids, revalidate=True)
 
+    async def find_range(
+        self,
+        field: str,
+        *,
+        gt: Any = None,
+        gte: Any = None,
+        lt: Any = None,
+        lte: Any = None,
+        limit: int | None = None,
+    ) -> builtins.list[Document]:
+        """Return the documents whose ``field`` lies within the given bounds.
+
+        Same typed comparisons, value-then-id order and index use as
+        :meth:`gitdb.Collection.find_range`.
+        """
+        return await self._lookup(RangeLookup(field, gt=gt, gte=gte, lt=lt, lte=lte, limit=limit))
+
+    async def find_prefix(
+        self, field: str, prefix: str, *, limit: int | None = None
+    ) -> builtins.list[Document]:
+        """Return the documents whose string ``field`` starts with ``prefix``."""
+        return await self._lookup(RangeLookup(field, prefix=prefix, limit=limit))
+
+    async def _lookup(self, lookup: RangeLookup) -> builtins.list[Document]:
+        revalidate = lookup.field in self.config.indexes
+        if revalidate:
+            index, _ = await self.db._read(self.db.index_path(self.name, lookup.field))
+            if index is None:
+                return []
+            lookup.use_index(index)
+        else:
+            lookup.use_ids(await self.list())
+        while ids := lookup.next_ids(SCAN_CHUNK):
+            for start in range(0, len(ids), SCAN_CHUNK):
+                lookup.add(
+                    await self._documents_by_id(
+                        ids[start : start + SCAN_CHUNK], revalidate=revalidate
+                    )
+                )
+        return lookup.results()
+
+    async def _documents_by_id(
+        self, ids: Sequence[str], *, revalidate: bool = False
+    ) -> dict[str, Document]:
+        entries = self._entries_for(ids)
+        if revalidate:
+            entries = [TreeEntry(entry.path, None) for entry in entries]
+        fetched = await self.db._read_many(entries)
+        return {
+            doc_id: fetched[entry.path]
+            for doc_id, entry in zip(ids, entries, strict=True)
+            if entry.path in fetched
+        }
+
     async def count(self) -> int:
         if self.config.manifest:
             manifest, _ = await self.db._read(self.db.manifest_path(self.name))
@@ -1151,10 +1230,10 @@ class AsyncCollection:
                 return len(manifest_ids(manifest))
         return len(await self.list())
 
-    async def history(self, doc_id: str, *, limit: int = 30) -> List[Dict[str, Any]]:
+    async def history(self, doc_id: str, *, limit: int = 30) -> builtins.list[dict[str, Any]]:
         return await self.db.history(self.name, doc_id, limit=limit)
 
-    async def reindex(self, *, message: Optional[str] = None) -> Optional[str]:
+    async def reindex(self, *, message: str | None = None) -> str | None:
         """Rebuild this collection's indexes and manifest from the documents."""
         return await self.db.reindex(self.name, message=message)
 
@@ -1172,10 +1251,10 @@ class AsyncBatch:
     def __init__(self, db: AsyncGitDb, message: str = "gitdb batch") -> None:
         self.db = db
         self.message = message
-        self._puts: Dict[str, Document] = {}
-        self._deletes: List[str] = []
-        self._collections: Dict[str, Dict[str, Optional[Document]]] = {}
-        self._expectations: Dict[str, Tuple[Optional[str], Optional[int], bool]] = {}
+        self._puts: dict[str, Document] = {}
+        self._deletes: list[str] = []
+        self._collections: dict[str, dict[str, Document | None]] = {}
+        self._expectations: dict[str, tuple[str | None, int | None, bool]] = {}
 
     def put(
         self,
@@ -1183,8 +1262,8 @@ class AsyncBatch:
         doc_id: str,
         document: Mapping[str, Any],
         *,
-        expected_sha: Optional[str] = None,
-        expected_rev: Optional[int] = None,
+        expected_sha: str | None = None,
+        expected_rev: int | None = None,
         absent: bool = False,
     ) -> AsyncBatch:
         """Queue a document write, optionally guarded by a precondition."""
@@ -1211,8 +1290,8 @@ class AsyncBatch:
         collection: str,
         doc_id: str,
         *,
-        expected_sha: Optional[str] = None,
-        expected_rev: Optional[int] = None,
+        expected_sha: str | None = None,
+        expected_rev: int | None = None,
     ) -> AsyncBatch:
         """Queue the removal of ``collection/doc_id``."""
         validate_name(collection)
@@ -1257,12 +1336,12 @@ class AsyncBatch:
                         f"{path} is at revision {current}, expected {expected_rev}",
                     )
 
-    async def commit(self) -> Optional[str]:
+    async def commit(self) -> str | None:
         """Write every queued operation in one commit; return the commit sha."""
         if not self._puts and not self._deletes:
             return None
         self.db._assert_writable()
-        puts: Dict[str, Mapping[str, Any]] = dict(self._puts)
+        puts: dict[str, Mapping[str, Any]] = dict(self._puts)
         for collection, changes in self._collections.items():
             puts.update(await self.db._derived_documents(collection, changes))
         verify = self._verify if self._expectations else None
@@ -1277,9 +1356,9 @@ class AsyncBatch:
 
     async def __aexit__(
         self,
-        exc_type: Optional[Type[BaseException]],
-        exc: Optional[BaseException],
-        tb: Optional[TracebackType],
+        exc_type: type[BaseException] | None,
+        exc: BaseException | None,
+        tb: TracebackType | None,
     ) -> None:
         if exc_type is None:
             await self.commit()
@@ -1288,3 +1367,188 @@ class AsyncBatch:
 
     def __repr__(self) -> str:  # pragma: no cover - debugging helper
         return f"AsyncBatch(operations={self.operations}, message={self.message!r})"
+
+
+class AsyncWriter:
+    """The asyncio twin of :class:`~gitdb.batch.Writer`.
+
+    Safe to share between tasks: queueing and flushing are serialized, so an
+    operation queued while a flush is in flight waits for it and lands in the
+    next commit instead of being dropped with the flushed batch.
+    """
+
+    def __init__(
+        self,
+        db: AsyncGitDb,
+        message: str = "gitdb writer",
+        *,
+        max_operations: int = 100,
+        max_seconds: float = 5.0,
+    ) -> None:
+        if max_operations < 1:
+            raise ValidationError("max_operations must be >= 1")
+        self.db = db
+        self.message = message
+        self.max_operations = int(max_operations)
+        self.max_seconds = float(max_seconds)
+        self.commits: list[str] = []
+        self._batch = db.batch(message)
+        self._since = time.monotonic()
+        self._lock = asyncio.Lock()
+
+    @property
+    def pending(self) -> int:
+        return self._batch.operations
+
+    async def put(self, collection: str, doc_id: str, document: Mapping[str, Any]) -> str:
+        async with self._lock:
+            self._batch.put(collection, doc_id, document)
+            await self._maybe_flush()
+        return doc_id
+
+    async def insert(self, collection: str, document: Mapping[str, Any]) -> str:
+        async with self._lock:
+            doc_id = self._batch.insert(collection, document)
+            await self._maybe_flush()
+        return doc_id
+
+    async def delete(self, collection: str, doc_id: str) -> None:
+        async with self._lock:
+            self._batch.delete(collection, doc_id)
+            await self._maybe_flush()
+
+    async def _maybe_flush(self) -> None:
+        if self._batch.operations >= self.max_operations:
+            await self._flush()
+        elif self._batch.operations and time.monotonic() - self._since >= self.max_seconds:
+            await self._flush()
+
+    async def _flush(self) -> str | None:
+        sha = await self._batch.commit()
+        self._since = time.monotonic()
+        if sha is not None:
+            self.commits.append(sha)
+        return sha
+
+    async def flush(self) -> str | None:
+        """Commit everything buffered so far; return the commit sha."""
+        async with self._lock:
+            return await self._flush()
+
+    async def __aenter__(self) -> AsyncWriter:
+        return self
+
+    async def __aexit__(
+        self,
+        exc_type: type[BaseException] | None,
+        exc: BaseException | None,
+        tb: TracebackType | None,
+    ) -> None:
+        if exc_type is None:
+            await self.flush()
+        else:
+            async with self._lock:
+                self._batch.discard()
+
+
+class AsyncTransaction:
+    """The asyncio twin of :class:`~gitdb.batch.Transaction`."""
+
+    def __init__(
+        self, db: AsyncGitDb, message: str = "gitdb transaction", *, branch: str | None = None
+    ) -> None:
+        self.db = db
+        self.message = message
+        self.target = db.branch
+        self.branch = branch or f"gitdb-tx-{new_id().lower()}"
+        self.base_sha: str | None = None
+        self.head_sha: str | None = None
+        self._view: AsyncGitDb | None = None
+        self._open = False
+
+    # ------------------------------------------------------------- lifecycle
+    async def start(self) -> AsyncTransaction:
+        """Create the work branch and open the transaction."""
+        if self._open:
+            raise ValidationError("transaction is already open")
+        self.db._assert_writable()
+        self.base_sha = await self.db.resolve_ref(refresh=True)
+        await self.db.client.request(
+            "POST",
+            f"/repos/{self.db.repo}/git/refs",
+            json={"ref": f"refs/heads/{self.branch}", "sha": self.base_sha},
+        )
+        self._view = self.db.on_branch(self.branch)
+        self._open = True
+        return self
+
+    @property
+    def view(self) -> AsyncGitDb:
+        """The :class:`AsyncGitDb` bound to the work branch."""
+        if self._view is None:
+            raise ValidationError("transaction is not open")
+        return self._view
+
+    def collection(self, name: str) -> AsyncCollection:
+        """Return a collection writing to the work branch."""
+        return self.view.collection(name)
+
+    def batch(self, message: str | None = None) -> AsyncBatch:
+        """Return a batch writing to the work branch."""
+        return self.view.batch(message or self.message)
+
+    async def _delete_branch(self) -> None:
+        try:
+            await self.db.client.request(
+                "DELETE", f"/repos/{self.db.repo}/git/refs/heads/{self.branch}"
+            )
+        except GitDbError:  # pragma: no cover - best effort cleanup
+            pass
+
+    async def rollback(self) -> None:
+        """Delete the work branch, discarding every staged commit."""
+        if not self._open:
+            return
+        self._open = False
+        await self._delete_branch()
+
+    async def commit(self) -> str | None:
+        """Fast-forward the target branch to the work branch head."""
+        if not self._open:
+            raise ValidationError("transaction is not open")
+        self._open = False
+        head = await self.view.resolve_ref(refresh=True)
+        self.head_sha = head
+        if head == self.base_sha:
+            await self._delete_branch()
+            return None
+        try:
+            await self.db.client.request(
+                "PATCH",
+                f"/repos/{self.db.repo}/git/refs/heads/{self.target}",
+                json={"sha": head, "force": False},
+            )
+        except ConflictError as exc:
+            # Keep the work branch so the staged commits can be merged by hand.
+            raise ConflictError(
+                f"{exc.message} - transaction kept on branch {self.branch!r}",
+                status=exc.status,
+            ) from exc
+        self.db._resolved_ref = head
+        self.db.invalidate()
+        await self._delete_branch()
+        return head
+
+    async def __aenter__(self) -> AsyncTransaction:
+        return await self.start()
+
+    async def __aexit__(
+        self,
+        exc_type: type[BaseException] | None,
+        exc: BaseException | None,
+        tb: TracebackType | None,
+    ) -> None:
+        if exc_type is None:
+            await self.commit()
+        else:
+            await self.rollback()
